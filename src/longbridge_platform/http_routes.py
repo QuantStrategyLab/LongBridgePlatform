@@ -149,7 +149,16 @@ def _summarize_cycle_result_for_report(cycle_result, *, dry_run: bool) -> dict:
         summary['heartbeat_account_snapshot'] = dict(account_snapshot)
     if execution.get('execution_status') == 'blocked':
         summary['execution_status'] = 'blocked'
-        summary['blocked_reason'] = 'durable_live_execution_command_binding_invalid' if execution.get('blocked_reason') == 'durable_live_execution_command_binding_invalid' else 'unknown'
+        blocked_reason = execution.get('blocked_reason')
+        summary['blocked_reason'] = blocked_reason if blocked_reason in {
+            'durable_live_execution_command_binding_invalid',
+            'FUSE_SESSION_BLOCKED',
+            'calendar_unresolved',
+            'SESSION_CLOCK_INVALID',
+        } else 'unknown'
+    session_guard_reason_code = str(execution.get('session_guard_reason_code') or '')
+    if session_guard_reason_code:
+        summary['session_guard_reason_code'] = session_guard_reason_code
     for field in ('signal_date', 'effective_date', 'execution_timing_contract', 'execution_calendar_source'):
         if execution.get(field) not in (None, ''):
             summary[field] = execution[field]

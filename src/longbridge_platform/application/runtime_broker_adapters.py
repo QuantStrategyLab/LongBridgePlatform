@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +12,6 @@ import pandas as pd
 
 from quant_platform_kit.common.models import PricePoint, PriceSeries, QuoteSnapshot
 from quant_platform_kit.common.port_adapters import (
-    CallableExecutionPort,
     CallableMarketDataPort,
     CallablePortfolioPort,
 )
@@ -20,6 +20,7 @@ from quant_platform_kit.common.runtime_inputs import (
     build_account_state_from_portfolio_snapshot,
     build_portfolio_snapshot_from_account_state,
 )
+from quant_platform_kit.execution import SessionGuardedExecutionPort
 from us_equity_strategies.cash_only_equity import (
     normalize_account_state_from_snapshot,
 )
@@ -36,6 +37,43 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _declares_pre_place_check(submit_order_fn: Callable[..., Any]) -> bool:
+    """Whether the submit function accepts the explicit last-moment check."""
+    try:
+        return "pre_place_check" in inspect.signature(submit_order_fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+class _BrokerExecutionPort:
+    """Execution delegate that keeps submit and cancel on the same broker context.
+
+    ``SessionGuardedExecutionPort`` only guards ``submit_order``; non-submit
+    operations are forwarded to the delegate unchanged so cancels stay allowed
+    after the close.  ``CallableExecutionPort`` implements only ``submit_order``,
+    so the production factory must supply a delegate that also exposes the
+    broker context's cancel path.
+    """
+
+    def __init__(
+        self,
+        *,
+        submit_order: Callable[[Any], Any],
+        trade_context: Any,
+    ) -> None:
+        self._submit_order = submit_order
+        self._trade_context = trade_context
+
+    def submit_order(self, order_intent):
+        return self._submit_order(order_intent)
+
+    def cancel_order(self, order_id):
+        cancel = getattr(self._trade_context, "cancel_order", None)
+        if not callable(cancel):
+            raise AttributeError("trade context does not support cancel_order")
+        return cancel(order_id)
+
+
 @dataclass(frozen=True)
 class LongBridgeBrokerAdapters:
     strategy_symbols: tuple[str, ...]
@@ -44,6 +82,8 @@ class LongBridgeBrokerAdapters:
     fetch_strategy_account_state_fn: Callable[[Any, Any], Mapping[str, Any]]
     submit_order_fn: Callable[..., Any]
     clock: Callable[[], datetime] = _utcnow
+    market_calendar: str = "NYSE"
+    market_timezone: str = "America/New_York"
     price_history_lookback: int = DEFAULT_SEMICONDUCTOR_ROTATION_HISTORY_LOOKBACK
     symbol_suffix: str = ".US"
     currency: str = "USD"
@@ -223,16 +263,42 @@ class LongBridgeBrokerAdapters:
         )
 
     def build_execution_port(self, trade_context) -> ExecutionPort:
-        return CallableExecutionPort(
-            lambda order_intent: self.submit_order_fn(
-                trade_context,
-                str(order_intent.symbol),
-                order_kind=str(order_intent.order_type),
-                side=str(order_intent.side),
-                quantity=float(order_intent.quantity),
-                submitted_price=order_intent.limit_price,
-            )
+        from longbridge_platform.application.longbridge_execution import pre_place_check_scope
+
+        guard_ref: dict[str, SessionGuardedExecutionPort] = {}
+        passes_check = _declares_pre_place_check(self.submit_order_fn)
+
+        def submit_via_guard(order_intent):
+            # The production submit function performs the FUSE/risk readback
+            # itself; bind the port's last-moment check so it runs immediately
+            # before the broker submit rather than only here.
+            check = guard_ref["port"].require_open_now
+            kwargs = {
+                "order_kind": str(order_intent.order_type),
+                "side": str(order_intent.side),
+                "quantity": float(order_intent.quantity),
+                "submitted_price": order_intent.limit_price,
+            }
+            if passes_check:
+                kwargs["pre_place_check"] = check
+            with pre_place_check_scope(check):
+                return self.submit_order_fn(
+                    trade_context,
+                    str(order_intent.symbol),
+                    **kwargs,
+                )
+
+        guard = SessionGuardedExecutionPort(
+            _BrokerExecutionPort(
+                submit_order=submit_via_guard,
+                trade_context=trade_context,
+            ),
+            calendar_name=self.market_calendar,
+            timezone_name=self.market_timezone,
+            now=self.clock,
         )
+        guard_ref["port"] = guard
+        return guard
 
 
 def build_runtime_broker_adapters(
@@ -243,6 +309,8 @@ def build_runtime_broker_adapters(
     fetch_strategy_account_state_fn: Callable[[Any, Any], Mapping[str, Any]],
     submit_order_fn: Callable[..., Any],
     clock: Callable[[], datetime] = _utcnow,
+    market_calendar: str = "NYSE",
+    market_timezone: str = "America/New_York",
     price_history_lookback: int = DEFAULT_SEMICONDUCTOR_ROTATION_HISTORY_LOOKBACK,
     symbol_suffix: str = ".US",
     currency: str = "USD",
@@ -255,6 +323,8 @@ def build_runtime_broker_adapters(
         fetch_strategy_account_state_fn=fetch_strategy_account_state_fn,
         submit_order_fn=submit_order_fn,
         clock=clock,
+        market_calendar=str(market_calendar or "NYSE"),
+        market_timezone=str(market_timezone or "America/New_York"),
         price_history_lookback=int(price_history_lookback),
         symbol_suffix=str(symbol_suffix or ""),
         currency=str(currency or "USD").upper(),

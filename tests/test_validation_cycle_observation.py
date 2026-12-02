@@ -107,5 +107,73 @@ class ValidationCycleObservationTests(unittest.TestCase):
         self.assertEqual(forwarded, [("unchanged",)])
 
 
+class ValidationExecutionPortAttemptTests(unittest.TestCase):
+    def _instrumented_port(self, *, instant):
+        from dataclasses import dataclass
+        from datetime import datetime, timezone
+
+        @dataclass(frozen=True)
+        class _Composer:
+            broker_adapters: object
+
+        from longbridge_platform.application.runtime_broker_adapters import (
+            build_runtime_broker_adapters,
+        )
+
+        adapters = build_runtime_broker_adapters(
+            strategy_symbols=("SOXL",),
+            account_hash="validation-attempt-test",
+            fetch_last_price_fn=lambda *_args, **_kwargs: 100.0,
+            fetch_strategy_account_state_fn=lambda *_args, **_kwargs: {},
+            submit_order_fn=lambda *_args, **_kwargs: self.fail(
+                "validation broker submit must not be reached"
+            ),
+            clock=lambda: instant,
+            market_calendar="NYSE",
+            market_timezone="America/New_York",
+        )
+        observation = observer.ValidationCycleObservation()
+        protected = observer.instrument_composer(
+            _Composer(broker_adapters=adapters), observation
+        )
+        return protected.broker_adapters.build_execution_port("trade-context"), observation
+
+    @staticmethod
+    def _order_intent():
+        from quant_platform_kit.common.models import OrderIntent
+
+        return OrderIntent(symbol="SOXL.US", side="buy", quantity=1, order_type="market")
+
+    def test_guard_refused_submit_is_counted_outside_the_guard(self):
+        from datetime import datetime, timezone
+
+        from quant_platform_kit.execution import SessionGuardRejected
+
+        port, observation = self._instrumented_port(
+            instant=datetime(2026, 12, 7, 21, 0, 5, tzinfo=timezone.utc)
+        )
+
+        with self.assertRaises(SessionGuardRejected):
+            port.submit_order(self._order_intent())
+
+        self.assertEqual(
+            observation.payload(None, None)["adapter_submit_attempt_count"], 1
+        )
+
+    def test_in_session_blocked_submit_is_counted_once(self):
+        from datetime import datetime, timezone
+
+        port, observation = self._instrumented_port(
+            instant=datetime(2026, 12, 7, 17, 0, 0, tzinfo=timezone.utc)
+        )
+
+        with self.assertRaises(observer.ValidationSubmitBlocked):
+            port.submit_order(self._order_intent())
+
+        self.assertEqual(
+            observation.payload(None, None)["adapter_submit_attempt_count"], 1
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

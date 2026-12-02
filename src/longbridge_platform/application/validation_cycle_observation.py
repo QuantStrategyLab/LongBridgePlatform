@@ -14,9 +14,24 @@ from dataclasses import dataclass, field, replace
 from typing import Iterator
 from urllib.parse import urlsplit
 
+from quant_platform_kit.execution import SessionGuardRejected
+
 
 class ValidationSubmitBlocked(RuntimeError):
     """The validation-only adapter never forwards an order."""
+
+
+class ValidationSessionGuardRejected(ValidationSubmitBlocked, SessionGuardRejected):
+    """A validation-only submit refused by the session guard.
+
+    Validation runs never reach the broker, so the refusal belongs to the
+    validation path even though the wrapper around the validation port is a
+    session guard.  Keeping ``SessionGuardRejected`` in the bases preserves the
+    reason code and lets existing guard-refusal consumers recognise it.
+    """
+
+    def __init__(self, reason: str) -> None:
+        SessionGuardRejected.__init__(self, reason)
 
 
 class ValidationJournalEmpty(RuntimeError):
@@ -34,9 +49,13 @@ class ValidationCycleObservation:
     _adapter_attempts: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def block_submit(self, *_args, **_kwargs):
+    def record_submit_attempt(self) -> None:
+        """Count one adapter submit attempt, including a session-guard refusal."""
         with self._lock:
             self._adapter_attempts += 1
+
+    def block_submit(self, *_args, **_kwargs):
+        self.record_submit_attempt()
         raise ValidationSubmitBlocked("validation adapter submission blocked")
 
     def payload(self, trace_header: str | None, project: str | None) -> dict:
@@ -264,9 +283,61 @@ def require_matching_journal_source(config, reporting) -> None:
         raise RuntimeError("validation_journal_unavailable")
 
 
+class _GuardRefusalCountingPort:
+    """Count a submit attempt that the session guard refuses before the delegate."""
+
+    def __init__(self, port, observation: ValidationCycleObservation) -> None:
+        self._port = port
+        self._observation = observation
+
+    def submit_order(self, order):
+        try:
+            return self._port.submit_order(order)
+        except SessionGuardRejected as exc:
+            self._observation.record_submit_attempt()
+            # A validation-only run can never reach the broker, so a guard
+            # refusal is a validation refusal: record it and let the validation
+            # path handle it instead of leaking a live-session exception to the
+            # route (which would turn the request into a 500).
+            raise ValidationSessionGuardRejected(
+                str(getattr(exc, "reason", "") or "SESSION_CLOCK_INVALID")
+            ) from exc
+
+    def cancel_order(self, *_args, **_kwargs):
+        # Validation-only runs must never touch real broker orders: a cancel is
+        # blocked here exactly like a submit, never forwarded to the live port.
+        raise ValidationSubmitBlocked("validation adapter cancel blocked")
+
+    def __getattr__(self, name):
+        if name in {"_port", "_observation"}:
+            raise AttributeError(name)
+        return getattr(self._port, name)
+
+
+class _ObservedBrokerAdapters:
+    """Delegate to the live adapters while exposing the observed execution port."""
+
+    def __init__(self, adapters, observation: ValidationCycleObservation) -> None:
+        self._adapters = adapters
+        self._observation = observation
+
+    def __getattr__(self, name):
+        if name in {"_adapters", "_observation"}:
+            raise AttributeError(name)
+        return getattr(self._adapters, name)
+
+    def build_execution_port(self, *args, **kwargs):
+        port = self._adapters.build_execution_port(*args, **kwargs)
+        return _GuardRefusalCountingPort(port, self._observation)
+
+
 def instrument_composer(composer, observation: ValidationCycleObservation):
     protected = replace(composer, broker_adapters=replace(composer.broker_adapters, submit_order_fn=observation.block_submit))
     observation.adapter_instrumented = True
+    protected = replace(
+        protected,
+        broker_adapters=_ObservedBrokerAdapters(protected.broker_adapters, observation),
+    )
     return protected
 
 

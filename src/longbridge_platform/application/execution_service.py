@@ -43,6 +43,7 @@ from quant_platform_kit.common.quantity import (
     normalize_order_quantity,
 )
 from quant_platform_kit.common.models import OrderIntent
+from quant_platform_kit.execution import SessionGuardRejected
 
 
 @dataclass(frozen=True)
@@ -1112,6 +1113,7 @@ def _execute_rebalance_cycle_impl(
     action_done = False
     sell_submitted = False
     submission_halted = False
+    session_guard_reason_code: str | None = None
     pending_sell_release_symbols: list[str] = []
     threshold_value = float(execution["trade_threshold_value"])
     limit_order_symbols = set(
@@ -1302,7 +1304,7 @@ def _execute_rebalance_cycle_impl(
             print("order_notification_failed", flush=True)
 
     def submit_order_via_port(symbol, order_type, side, quantity, log_message, *, submitted_price=None):
-        nonlocal submission_halted
+        nonlocal submission_halted, session_guard_reason_code
         if submission_halted:
             return False
         if fractional_buy_execution and side == "buy":
@@ -1333,6 +1335,23 @@ def _execute_rebalance_cycle_impl(
         submit_exception: Exception | None = None
         try:
             report = execution_port.submit_order(order_intent)
+        except SessionGuardRejected as exc:
+            submission_halted = True
+            session_guard_reason_code = str(
+                getattr(exc, "reason", "") or "SESSION_CLOCK_INVALID"
+            )
+            print(
+                f"order_submit_refused Symbol: {symbol} Side: {side_text} "
+                f"Qty: {order_intent.quantity} Type: {order_type} "
+                f"reason={session_guard_reason_code}",
+                flush=True,
+            )
+            _emit_note(
+                note_logs,
+                f"Order submission refused by session guard: {session_guard_reason_code}",
+                with_prefix=with_prefix,
+            )
+            return False
         except Exception as exc:
             submit_exception = exc
             print(
@@ -2082,6 +2101,11 @@ def _execute_rebalance_cycle_impl(
             result_execution["account_new_risk_reason_codes"] = list(account_new_risk_reason_codes)
         if account_new_risk_initial_attention_notified and not submit_time_buy_blocked:
             result_execution["account_new_risk_gate_attention_notified"] = True
+    if session_guard_reason_code:
+        result_execution["session_guard_reason_code"] = session_guard_reason_code
+        result_execution["blocked_reason"] = session_guard_reason_code
+        if not pending_orders and not dry_run_orders:
+            result_execution["execution_status"] = "blocked"
     return ExecutionCycleResult(
         plan=dict(plan or {}),
         portfolio=dict(portfolio or {}),

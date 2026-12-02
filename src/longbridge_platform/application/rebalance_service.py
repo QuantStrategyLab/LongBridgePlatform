@@ -217,11 +217,24 @@ def _record_live_command_outcome(*, command, store, result) -> None:
     exec_status = str(exec_payload.get("execution_status") or "").strip().lower()
     if exec_status == "blocked":
         details["execution_status"] = "blocked"
+        blocked_reason = str(exec_payload.get("blocked_reason") or "").strip()
+        session_guard_reason = str(
+            exec_payload.get("session_guard_reason_code") or ""
+        ).strip()
+        if blocked_reason:
+            details["blocked_reason"] = blocked_reason
+        if session_guard_reason:
+            details["session_guard_reason_code"] = session_guard_reason
         reason_codes = list(
             exec_payload.get("fuse_readback_reason_codes")
             or exec_payload.get("account_new_risk_reason_codes")
             or ()
         )
+        # A session refusal is not a FUSE/account-risk reason code, but the
+        # command log still has to distinguish close, calendar and clock errors.
+        for reason in (session_guard_reason, blocked_reason):
+            if reason and reason not in reason_codes:
+                reason_codes.append(reason)
         if reason_codes:
             details["reason_codes"] = reason_codes
     if pending and all(str(item.get("submission_status") or "").lower() == "filled" for item in pending):
