@@ -6,10 +6,13 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 for _path in (ROOT, ROOT / "src"):
@@ -20,6 +23,7 @@ if str(PLATFORM_KIT_SRC) not in sys.path:
     sys.path.insert(0, str(PLATFORM_KIT_SRC))
 
 from quant_platform_kit.common.runtime_target import build_runtime_target
+from quant_platform_kit.common.models import OrderIntent
 
 
 @contextmanager
@@ -262,6 +266,391 @@ def load_module(*, notify_lang="en"):
         ):
             sys.modules.pop("longbridge_platform.main", None)
             return importlib.import_module("longbridge_platform.main")
+
+
+_NY = ZoneInfo("America/New_York")
+
+_SESSION_GUARD_ENV_KEYS = (
+    "ACCOUNT_NEW_RISK_GATE",
+    "EXECUTION_REPORT_GCS_URI",
+    "EXECUTION_REPORT_OUTPUT_DIR",
+    "FUSE_OBSERVE_UNTIL",
+    "FUSE_READBACK_MODE",
+    "FUSE_TRADE_DATE",
+    "LONGBRIDGE_EXECUTION_STATE_CLOUD_URI",
+    "LONGBRIDGE_EXECUTION_STATE_URI",
+    "QSL_RUNTIME_TARGET_JSON",
+    "RUNTIME_TARGET_JSON",
+)
+
+
+@contextmanager
+def isolated_session_env():
+    """Remove force-run/session/report env via pytest monkeypatch."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for key in list(os.environ):
+            if key.endswith("_FORCE_RUN") or key in _SESSION_GUARD_ENV_KEYS:
+                monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("TZ", os.environ.get("TZ", "UTC"))
+        yield
+
+
+class _SessionGuardClock(datetime):
+    """Frozen clock shared by the HTTP entry-point print path and cloud_run guard."""
+
+    current = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.current.astimezone(tz) if tz is not None else cls.current
+
+    @classmethod
+    def set_et(cls, local_iso):
+        cls.current = datetime.fromisoformat(local_iso).replace(tzinfo=_NY)
+
+
+class _InMemorySessionReportingAdapters:
+    report_gcs_prefix_uri = "gs://example-unit-test-session-guard/reports"
+
+    def __init__(self, observed):
+        self._observed = observed
+
+    def start_run(self):
+        report = {
+            "run_id": "run-session-guard",
+            "status": "pending",
+            "summary": {},
+            "dry_run": False,
+        }
+        self._observed["report"] = report
+        return types.SimpleNamespace(run_id="run-session-guard"), report
+
+    def log_event(self, _context, event, **_fields):
+        self._observed["events"].append(event)
+
+    def persist_execution_report(self, report):
+        self._observed["persisted_reports"].append(dict(report))
+        return "gs://example-unit-test-session-guard/reports/run-session-guard.json"
+
+
+class _InMemorySessionNotificationAdapters:
+    def __init__(self, observed):
+        self._observed = observed
+
+    def publish_cycle_notification(self, **_kwargs):
+        self._observed["notifications"].append("cycle")
+
+
+class _SessionGuardComposer:
+    def __init__(self, observed, execution_port_factory=None):
+        self._observed = observed
+        self._execution_port_factory = execution_port_factory
+
+    def build_reporting_adapters(self):
+        return _InMemorySessionReportingAdapters(self._observed)
+
+    def build_notification_adapters(self, **_kwargs):
+        return _InMemorySessionNotificationAdapters(self._observed)
+
+    def load_strategy_plugin_signals(self, *_args, **_kwargs):
+        return (), None
+
+    def attach_strategy_plugin_report(self, *_args, **_kwargs):
+        return None
+
+    def with_prefix(self, message):
+        return message
+
+    def build_rebalance_runtime(self, **_kwargs):
+        self._observed["runtime_built"] = True
+        return types.SimpleNamespace(
+            execution_port_factory=self._execution_port_factory
+        )
+
+    def build_rebalance_config(self, **kwargs):
+        self._observed["config_kwargs"] = dict(kwargs)
+        return types.SimpleNamespace(**kwargs)
+
+
+def _new_session_guard_observation():
+    return {
+        "events": [],
+        "cycles": [],
+        "finalized": [],
+        "persisted_reports": [],
+        "notifications": [],
+        "config_kwargs": {},
+        "report": None,
+        "runtime_built": False,
+        "cycle_invoked": False,
+        "submission_time_market_open": None,
+        "admission_live_session_authorized": None,
+        "production_live_session_authorized": None,
+        "session_guard_reason": None,
+        "broker_submits": [],
+    }
+
+
+def _install_session_guard_stubs(
+    module, real_cloud_run, observed, *, execution_port_factory=None
+):
+    module.MARKET_CALENDAR = "NYSE"
+    module.MARKET_TIMEZONE = "America/New_York"
+    module.is_market_open_now = real_cloud_run.is_market_open_now
+    module.build_composer = lambda **_kwargs: _SessionGuardComposer(
+        observed, execution_port_factory
+    )
+    module.publish_strategy_plugin_alerts = lambda *_args, **_kwargs: None
+    module.emit_runtime_log = (
+        lambda _context, event, **_fields: observed["events"].append(event)
+    )
+
+    def finalize(report, *, status, summary=None, diagnostics=None):
+        report["status"] = status
+        observed["finalized"].append(
+            {"status": status, "summary": summary, "diagnostics": diagnostics}
+        )
+
+    module.finalize_runtime_report = finalize
+
+
+@contextmanager
+def _session_guard_notifications_stub(module):
+    unified = module.unified_notifications
+    with patch.multiple(
+        unified,
+        bind_report=lambda *_args, **_kwargs: nullcontext(),
+        enabled=lambda *_args, **_kwargs: False,
+        attach_cycle_event=lambda *_args, **_kwargs: None,
+        report_archive_confirmed=lambda *_args, **_kwargs: True,
+        persist_archived_report=lambda *_args, **_kwargs: True,
+        recover_runtime=lambda *_args, **_kwargs: None,
+        record_failure=lambda *_args, **_kwargs: None,
+        dispatch_immediate=lambda *_args, **_kwargs: None,
+        _storage_failure=lambda *_args, **_kwargs: None,
+    ):
+        yield
+
+
+def _cycle_recording_only(observed):
+    def cycle(**_kwargs):
+        observed["cycles"].append({"invoked": True})
+        return None
+
+    return cycle
+
+
+def _guarded_execution_port_factory(clock, observed):
+    from longbridge_platform.application.runtime_broker_adapters import (
+        build_runtime_broker_adapters,
+    )
+
+    def broker_submit(*args, **kwargs):
+        observed["broker_submits"].append((args, kwargs))
+        raise AssertionError("broker submit must not be reached outside the session")
+
+    adapters = build_runtime_broker_adapters(
+        strategy_symbols=("SOXL",),
+        account_hash="session-guard-test",
+        fetch_last_price_fn=lambda *_args, **_kwargs: 100.0,
+        fetch_strategy_account_state_fn=lambda *_args, **_kwargs: {},
+        submit_order_fn=broker_submit,
+        clock=lambda: clock.now(timezone.utc),
+        market_calendar="NYSE",
+        market_timezone="America/New_York",
+    )
+    return adapters.build_execution_port
+
+
+def _session_guard_production_plan():
+    """Minimal value-target plan that makes production submit one buy order."""
+    symbols = ("SOXL",)
+    return {
+        "strategy_profile": "soxl_soxx_trend_income",
+        "allocation": {
+            "target_mode": "value",
+            "strategy_symbols": symbols,
+            "risk_symbols": symbols,
+            "income_symbols": (),
+            "safe_haven_symbols": (),
+            "targets": {"SOXL": 400.0},
+        },
+        "portfolio": {
+            "account_new_risk_snapshot": {
+                "observation_status": "COMPLETE",
+                "reconciliation_status": "VERIFIED",
+                "circuit_breaker_state": "CLOSED",
+            },
+            "strategy_symbols": symbols,
+            "portfolio_rows": (("SOXL",),),
+            "market_values": {"SOXL": 0.0},
+            "quantities": {"SOXL": 0},
+            "sellable_quantities": {"SOXL": 0},
+            "total_equity": 500.0,
+            "liquid_cash": 500.0,
+            "cash_sweep_symbol": None,
+            "cash_by_currency": {},
+        },
+        "execution": {
+            "risk_gate": "APPROVE",
+            "risk_flags": ("risk_gate:passed",),
+            "trade_threshold_value": 10.0,
+            "status_display": "Risk on",
+            "signal_display": "SOXL target",
+            "deploy_ratio_text": "70.0%",
+            "income_ratio_text": "0.0%",
+            "income_locked_ratio_text": "0.0%",
+            "investable_cash": 500.0,
+            "current_min_trade": 10.0,
+            "dashboard_text": "synthetic dashboard",
+            "benchmark_symbol": "",
+            "benchmark_price": 0.0,
+            "long_trend_value": 0.0,
+            "exit_line": 0.0,
+            "signal_date": "2026-12-07",
+            "effective_date": "2026-12-07",
+            "execution_timing_contract": "next_trading_day",
+        },
+    }
+
+
+def _production_session_guard_runtime(*, execution_port_factory):
+    from longbridge_platform.application.runtime_dependencies import (
+        LongBridgeRebalanceRuntime,
+    )
+    from quant_platform_kit.common.models import Position, PortfolioSnapshot, QuoteSnapshot
+    from quant_platform_kit.common.port_adapters import (
+        CallableMarketDataPort,
+        CallableNotificationPort,
+        CallablePortfolioPort,
+    )
+
+    plan = _session_guard_production_plan()
+    symbols = plan["allocation"]["strategy_symbols"]
+    snapshot = PortfolioSnapshot(
+        as_of="2026-12-07",
+        total_equity=500.0,
+        buying_power=500.0,
+        cash_balance=500.0,
+        positions=tuple(
+            Position(symbol=symbol, quantity=0.0, market_value=0.0) for symbol in symbols
+        ),
+        metadata={"cash_by_currency": {}},
+    )
+    return LongBridgeRebalanceRuntime(
+        bootstrap=lambda: ("quote-context", "trade-context", {}),
+        resolve_rebalance_plan=lambda **_kwargs: plan,
+        market_data_port_factory=lambda _quote_context: CallableMarketDataPort(
+            quote_loader=lambda symbol: QuoteSnapshot(
+                symbol=symbol,
+                as_of="2026-12-07",
+                last_price=100.0,
+            )
+        ),
+        estimate_max_purchase_quantity=lambda *_args, **_kwargs: 5,
+        notifications=CallableNotificationPort(lambda _message: None),
+        notify_issue=lambda *_args, **_kwargs: None,
+        portfolio_port_factory=lambda *_args: CallablePortfolioPort(lambda: snapshot),
+        execution_port_factory=execution_port_factory,
+        fetch_order_status=lambda *_args, **_kwargs: None,
+    )
+
+
+class _SessionGuardExecutionStore:
+    """In-memory marker store that grants the single-cycle execution claim."""
+
+    def __init__(self):
+        self.claimed = []
+
+    def has_marker(self, _key):
+        return False
+
+    def read_marker(self, _key):
+        return None
+
+    def claim_marker(self, key, metadata=None):
+        self.claimed.append((key, dict(metadata or {})))
+        return True
+
+    def record_marker(self, *_args, **_kwargs):
+        return None
+
+    def record_outcome(self, *_args, **_kwargs):
+        return None
+
+
+def _production_session_guard_config(*, live_execution_session_authorized=False):
+    from longbridge_platform.application.runtime_dependencies import (
+        LongBridgeRebalanceConfig,
+    )
+    from longbridge_platform.notifications.telegram import build_translator
+
+    return LongBridgeRebalanceConfig(
+        limit_sell_discount=0.995,
+        limit_buy_premium=1.0,
+        separator="-",
+        translator=build_translator("en"),
+        with_prefix=lambda message: message,
+        strategy_profile="soxl_soxx_trend_income",
+        notify_no_trade_cycles=False,
+        cash_only_execution=True,
+        execution_dedup_enabled=True,
+        execution_state_store=_SessionGuardExecutionStore(),
+        execution_state_account_scope="PAPER",
+        physical_account_id="lb-test-001",
+        durable_live_execution_session_authorized=bool(
+            live_execution_session_authorized
+        ),
+    )
+
+
+def _cycle_submitting_via_guarded_port(
+    clock, observed, real_cloud_run, after_iso=None
+):
+    """Run the production rebalance function, not a hand-rolled submit loop.
+
+    Replacing ``run_rebalance_cycle`` with a manual ``execution_port.submit_order``
+    call let a production bypass of the execution port pass these tests.  Driving
+    ``rebalance_service.run_strategy`` means the production order loop itself
+    must reach the guarded port and surface the session refusal.
+    """
+    from longbridge_platform.application import rebalance_service
+
+    def cycle(*, runtime, config, **_kwargs):
+        observed["cycles"].append({"invoked": True})
+        observed["cycle_invoked"] = True
+        observed["admission_live_session_authorized"] = bool(
+            getattr(config, "live_execution_session_authorized", False)
+        )
+        if after_iso is not None:
+            clock.set_et(after_iso)
+        opened, _error = real_cloud_run.is_market_open_now(
+            calendar_name="NYSE", timezone_name="America/New_York"
+        )
+        observed["submission_time_market_open"] = opened
+        production_runtime = _production_session_guard_runtime(
+            execution_port_factory=runtime.execution_port_factory
+        )
+        # Carry the authorization granted at admission into the production
+        # config instead of starting from a fresh, unauthorized default.
+        production_config = _production_session_guard_config(
+            live_execution_session_authorized=observed[
+                "admission_live_session_authorized"
+            ]
+        )
+        observed["production_live_session_authorized"] = bool(
+            getattr(production_config, "durable_live_execution_session_authorized", False)
+        )
+        result = rebalance_service.run_strategy(
+            runtime=production_runtime, config=production_config
+        )
+        observed["session_guard_reason"] = (result.execution or {}).get(
+            "session_guard_reason_code"
+        )
+        observed["cycle_action_done"] = bool(result.action_done)
+        return None
+
+    return cycle
 
 
 class RequestHandlingTests(unittest.TestCase):
@@ -761,15 +1150,33 @@ class RequestHandlingTests(unittest.TestCase):
     def test_paper_backfill_instruments_real_composed_port_and_stays_silent(self):
         self._assert_paper_validation_instruments_and_stays_silent("/backfill")
 
-    def _assert_paper_validation_instruments_and_stays_silent(self, path):
+    def test_paper_validation_receipt_counts_guard_refusal_after_close(self):
+        self._assert_paper_validation_instruments_and_stays_silent(
+            "/dry-run",
+            instant=datetime(2026, 12, 7, 16, 0, 5, tzinfo=timezone.utc),
+            expected_guard_reason="FUSE_SESSION_BLOCKED",
+        )
+
+    def _assert_paper_validation_instruments_and_stays_silent(
+        self, path, *, instant=None, expected_guard_reason=None
+    ):
         import io
         from contextlib import nullcontext, redirect_stdout
 
         module = load_module()
         from longbridge_platform.application.runtime_composer import LongBridgeRuntimeComposer
-        from longbridge_platform.application.validation_cycle_observation import ValidationSubmitBlocked, current
+        from longbridge_platform.application.validation_cycle_observation import (
+            ValidationSessionGuardRejected,
+            ValidationSubmitBlocked,
+            current,
+        )
         notifications, forwarded = [], []
-        original = module.build_composer(dry_run_only_override=True)
+        frozen_adapters = dataclasses.replace(
+            module.BROKER_ADAPTERS,
+            clock=lambda: instant or datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc),
+        )
+        with patch.object(module, "BROKER_ADAPTERS", frozen_adapters):
+            original = module.build_composer(dry_run_only_override=True)
         original_submit = original.broker_adapters.submit_order_fn
         report = {"status": "pending", "dry_run": True}
         persist = unittest.mock.Mock()
@@ -793,15 +1200,24 @@ class RequestHandlingTests(unittest.TestCase):
             self.assertEqual(runtime.bootstrap.__name__, "validation_cycle")
             runtime.notify_issue("synthetic", "synthetic")
             intent = types.SimpleNamespace(symbol="TEST", order_type="LO", side="buy", quantity=1, limit_price=1)
-            with self.assertRaises(ValidationSubmitBlocked):
-                runtime.execution_port_factory(None).submit_order(intent)
+            if expected_guard_reason is None:
+                with self.assertRaises(ValidationSubmitBlocked):
+                    runtime.execution_port_factory(None).submit_order(intent)
+            else:
+                with self.assertRaises(ValidationSessionGuardRejected) as caught:
+                    runtime.execution_port_factory(None).submit_order(intent)
+                self.assertEqual(caught.exception.reason, expected_guard_reason)
             return types.SimpleNamespace()
 
         def finish(payload, *, status, **_kwargs):
             payload["status"] = status
 
         output = io.StringIO()
-        with patch.object(module, "ACCOUNT_REGION", "PAPER"), \
+        # Freeze the clock for the whole route call, including the fresh
+        # composer the route builds.  Patching only around the composer built
+        # to capture ``original_submit`` left the guard reading wall-clock time.
+        with patch.object(module, "BROKER_ADAPTERS", frozen_adapters), \
+             patch.object(module, "ACCOUNT_REGION", "PAPER"), \
              patch.object(module, "_v7_application_candidate_bound", return_value=False), \
              patch.object(module, "is_market_open_now", return_value=True), \
              patch.object(module, "dca_execution_unsupported_reason", return_value=None), \
@@ -2282,6 +2698,246 @@ class RequestHandlingTests(unittest.TestCase):
         self.assertIn("market_hours_bypassed", events)
         self.assertIn("strategy_cycle_completed", events)
         self.assertIn(("rebalance", "called", {}), observed)
+
+    def test_run_strategy_real_session_guard_refuses_night_session_without_cycle(self):
+        module = load_module()
+        from longbridge_platform.entrypoints import cloud_run as real_cloud_run
+
+        observed = _new_session_guard_observation()
+        clock = _SessionGuardClock
+        clock.set_et("2026-12-07T20:30:00")
+        _install_session_guard_stubs(module, real_cloud_run, observed)
+        module.run_rebalance_cycle = _cycle_recording_only(observed)
+
+        with isolated_session_env(), \
+                patch.object(module, "datetime", clock), \
+                patch.object(real_cloud_run, "datetime", clock), \
+                _session_guard_notifications_stub(module):
+            self.assertTrue(module.run_strategy())
+
+        self.assertEqual(observed["cycles"], [])
+        self.assertIn("outside_market_hours", observed["events"])
+        self.assertEqual(
+            observed["finalized"],
+            [
+                {
+                    "status": "skipped",
+                    "summary": None,
+                    "diagnostics": {"skip_reason": "market_closed"},
+                }
+            ],
+        )
+        self.assertEqual(len(observed["persisted_reports"]), 1)
+        self.assertEqual(observed["persisted_reports"][0]["status"], "skipped")
+        self.assertEqual(observed["notifications"], [])
+
+    def test_regular_close_submission_after_admission_is_refused_at_submit(self):
+        module = load_module()
+        from longbridge_platform.entrypoints import cloud_run as real_cloud_run
+
+        observed = _new_session_guard_observation()
+        clock = _SessionGuardClock
+        clock.set_et("2026-12-07T15:59:59")
+        _install_session_guard_stubs(
+            module,
+            real_cloud_run,
+            observed,
+            execution_port_factory=_guarded_execution_port_factory(clock, observed),
+        )
+        module.run_rebalance_cycle = _cycle_submitting_via_guarded_port(
+            clock, observed, real_cloud_run, "2026-12-07T16:00:05"
+        )
+
+        with isolated_session_env(), \
+                patch.object(module, "datetime", clock), \
+                patch.object(real_cloud_run, "datetime", clock), \
+                _session_guard_notifications_stub(module):
+            self.assertTrue(
+                real_cloud_run.is_market_open_now(
+                    calendar_name="NYSE", timezone_name="America/New_York"
+                )[0]
+            )
+            self.assertTrue(module.run_strategy())
+
+        self.assertEqual(observed["cycles"], [{"invoked": True}])
+        self.assertTrue(observed["admission_live_session_authorized"])
+        self.assertTrue(observed["production_live_session_authorized"])
+        self.assertFalse(observed["submission_time_market_open"])
+        self.assertEqual(observed["session_guard_reason"], "FUSE_SESSION_BLOCKED")
+        self.assertFalse(observed["cycle_action_done"])
+        self.assertEqual(observed["broker_submits"], [])
+
+    def test_half_day_close_submission_after_admission_is_refused_at_submit(self):
+        module = load_module()
+        from longbridge_platform.entrypoints import cloud_run as real_cloud_run
+
+        observed = _new_session_guard_observation()
+        clock = _SessionGuardClock
+        clock.set_et("2026-11-27T12:59:59")
+        _install_session_guard_stubs(
+            module,
+            real_cloud_run,
+            observed,
+            execution_port_factory=_guarded_execution_port_factory(clock, observed),
+        )
+        module.run_rebalance_cycle = _cycle_submitting_via_guarded_port(
+            clock, observed, real_cloud_run, "2026-11-27T13:00:05"
+        )
+
+        with isolated_session_env(), \
+                patch.object(module, "datetime", clock), \
+                patch.object(real_cloud_run, "datetime", clock), \
+                _session_guard_notifications_stub(module):
+            self.assertTrue(
+                real_cloud_run.is_market_open_now(
+                    calendar_name="NYSE", timezone_name="America/New_York"
+                )[0]
+            )
+            self.assertTrue(module.run_strategy())
+
+        self.assertEqual(observed["cycles"], [{"invoked": True}])
+        self.assertTrue(observed["admission_live_session_authorized"])
+        self.assertTrue(observed["production_live_session_authorized"])
+        self.assertFalse(observed["submission_time_market_open"])
+        self.assertEqual(observed["session_guard_reason"], "FUSE_SESSION_BLOCKED")
+        self.assertFalse(observed["cycle_action_done"])
+        self.assertEqual(observed["broker_submits"], [])
+
+    def test_force_run_kwarg_does_not_authorize_submission_outside_session(self):
+        module = load_module()
+        from longbridge_platform.entrypoints import cloud_run as real_cloud_run
+
+        observed = _new_session_guard_observation()
+        clock = _SessionGuardClock
+        clock.set_et("2026-12-07T20:30:00")
+        _install_session_guard_stubs(
+            module,
+            real_cloud_run,
+            observed,
+            execution_port_factory=_guarded_execution_port_factory(clock, observed),
+        )
+        module.run_rebalance_cycle = _cycle_submitting_via_guarded_port(
+            clock, observed, real_cloud_run
+        )
+
+        with isolated_session_env(), \
+                patch.object(module, "datetime", clock), \
+                patch.object(real_cloud_run, "datetime", clock), \
+                _session_guard_notifications_stub(module):
+            self.assertTrue(module.run_strategy(force_run=True))
+
+        self.assertIn("market_hours_bypassed", observed["events"])
+        self.assertFalse(observed["config_kwargs"]["live_execution_session_authorized"])
+        self.assertEqual(observed["cycles"], [{"invoked": True}])
+        self.assertFalse(observed["admission_live_session_authorized"])
+        self.assertFalse(observed["production_live_session_authorized"])
+        self.assertFalse(observed["submission_time_market_open"])
+        self.assertEqual(observed["session_guard_reason"], "FUSE_SESSION_BLOCKED")
+        self.assertFalse(observed["cycle_action_done"])
+        self.assertEqual(observed["broker_submits"], [])
+
+    def test_session_guard_refusal_reason_is_recorded_in_report_summary(self):
+        module = load_module()
+        cycle_result = types.SimpleNamespace(
+            logs=(),
+            skip_logs=(),
+            note_logs=(),
+            dry_run_orders=(),
+            pending_orders=(),
+            quote_snapshots=(),
+            action_done=False,
+            execution={
+                "execution_status": "blocked",
+                "blocked_reason": "FUSE_SESSION_BLOCKED",
+                "session_guard_reason_code": "FUSE_SESSION_BLOCKED",
+            },
+            allocation={},
+        )
+
+        with patch.object(
+            module.unified_notifications,
+            "cycle_facts",
+            return_value=("blocked_run", {}),
+        ):
+            summary = module._summarize_cycle_result_for_report(
+                cycle_result, dry_run=False
+            )
+
+        self.assertEqual(summary["execution_status"], "blocked")
+        self.assertEqual(summary["blocked_reason"], "FUSE_SESSION_BLOCKED")
+        self.assertEqual(summary["session_guard_reason_code"], "FUSE_SESSION_BLOCKED")
+
+    def test_profile_submit_order_forwards_pre_place_check_keyword(self):
+        module = load_module()
+        captured = {}
+
+        def sentinel():
+            return None
+
+        def fake_submit_order(t_ctx, symbol, **kwargs):
+            captured.update({"t_ctx": t_ctx, "symbol": symbol, **kwargs})
+            return types.SimpleNamespace(status="submitted")
+
+        with patch.object(module, "submit_order", side_effect=fake_submit_order):
+            module._profile_submit_order(
+                "trade-context",
+                "SOXL.US",
+                pre_place_check=sentinel,
+                order_kind="market",
+                side="buy",
+                quantity=1,
+            )
+
+        self.assertIs(captured["pre_place_check"], sentinel)
+
+    def test_production_profile_adapter_forwards_the_port_bound_check(self):
+        """Drive the real adapter and the real profile submit wrapper.
+
+        ``_declares_pre_place_check`` inspects the wrapper signature.  If the
+        wrapper stops naming ``pre_place_check`` (for example by accepting only
+        ``**kwargs``), the adapter silently stops passing the last-moment check;
+        this test then sees ``None`` at the submit boundary and fails.
+        """
+        module = load_module()
+        from longbridge_platform.application.runtime_broker_adapters import (
+            build_runtime_broker_adapters,
+        )
+        from quant_platform_kit.common.models import ExecutionReport
+
+        captured = {}
+
+        def fake_submit_order(_trade_context, symbol, *, pre_place_check=None, **kwargs):
+            captured["pre_place_check"] = pre_place_check
+            captured["symbol"] = symbol
+            captured["kwargs"] = kwargs
+            return ExecutionReport(
+                symbol=symbol,
+                side=kwargs["side"],
+                quantity=kwargs["quantity"],
+                status="submitted",
+                broker_order_id="order-1",
+            )
+
+        adapters = build_runtime_broker_adapters(
+            strategy_symbols=("SOXL",),
+            account_hash="session-guard-test",
+            fetch_last_price_fn=lambda *_args, **_kwargs: 100.0,
+            fetch_strategy_account_state_fn=lambda *_args, **_kwargs: {},
+            submit_order_fn=module._profile_submit_order,
+            clock=lambda: datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc),
+            market_calendar="NYSE",
+            market_timezone="America/New_York",
+        )
+        port = adapters.build_execution_port("trade-context")
+
+        with patch.object(module, "submit_order", side_effect=fake_submit_order):
+            report = port.submit_order(
+                OrderIntent(symbol="SOXL.US", side="buy", quantity=1, order_type="market")
+            )
+
+        self.assertEqual(report.status, "submitted")
+        self.assertEqual(captured["symbol"], "SOXL.US")
+        self.assertEqual(captured["pre_place_check"], port.require_open_now)
 
     def test_run_strategy_validation_only_uses_dry_run_composer(self):
         module = load_module()

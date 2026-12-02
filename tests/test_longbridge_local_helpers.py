@@ -12,7 +12,7 @@ QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
 if str(QPK_SRC) not in sys.path:
     sys.path.insert(0, str(QPK_SRC))
 
-from longbridge_platform.application.longbridge_execution import submit_order
+from longbridge_platform.application.longbridge_execution import pre_place_check_scope, submit_order
 from longbridge_platform.application.longbridge_portfolio import fetch_strategy_account_state
 from quant_platform_kit.common.models import ExecutionReport
 
@@ -50,6 +50,13 @@ class FakePositionsResponse:
 
 
 class LongBridgeLocalHelpersTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests exercise submit_order itself; bind an open-session check
+        # (production binds the execution port's require_open_now).
+        scope = pre_place_check_scope(lambda: None)
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+
     def test_broker_capital_uses_one_balance_read_without_changing_strategy_equity(self):
         from datetime import datetime, timezone
 

@@ -33,7 +33,7 @@ from longbridge_platform.application.account_new_risk_gate_support import (
     set_cycle_snapshot,
 )
 from longbridge_platform.application.execution_service import execute_rebalance_cycle
-from longbridge_platform.application.longbridge_execution import submit_order
+from longbridge_platform.application.longbridge_execution import pre_place_check_scope, submit_order
 from longbridge_platform.notifications.telegram import build_translator
 from quant_platform_kit.common.models import ExecutionReport, QuoteSnapshot
 from quant_platform_kit.common.port_adapters import CallableExecutionPort, CallableMarketDataPort
@@ -41,6 +41,13 @@ from quant_platform_kit.risk.account_new_risk_gate import NewRiskDisposition
 
 
 class AccountNewRiskGateSupportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests exercise submit_order itself; bind an open-session check
+        # (production binds the execution port's require_open_now).
+        scope = pre_place_check_scope(lambda: None)
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+
     def tearDown(self) -> None:
         set_cycle_snapshot(None)
         reset_attention_sent_keys_for_tests()
@@ -840,6 +847,38 @@ class Fuse2SharedReadbackTests(unittest.TestCase):
                 self.assertEqual(calls["n"], 0)
                 self.assertEqual(blocked_report.status, "rejected")
                 self.assertEqual(blocked_report.raw_payload.get("detail"), "account_new_risk_gate")
+
+    def test_fuse_session_denied_surfaces_fuse_session_blocked(self) -> None:
+        """Session denial alone (no order/eligibility block flags) prohibits new risk."""
+        from longbridge_platform.application import account_new_risk_gate_support as gate
+
+        base_portfolio = {
+            "total_equity": 50_000.0,
+            "peak_equity_usd": 50_000.0,
+            "account_new_risk_snapshot": {
+                "observation_status": "COMPLETE",
+                "reconciliation_status": "VERIFIED",
+                "circuit_breaker_state": "CLOSED",
+            },
+        }
+        # Keep ``blocks_orders`` / ``blocks_eligibility`` at their synthetic
+        # default (False) so the assertion isolates the session_allowed flag.
+        # A non-trading session_state would require both block flags by schema.
+        denied = {
+            **_synthetic_fuse_record("2026-12-09"),
+            "session_state": "regular",
+            "session_allowed": False,
+        }
+        with patch.object(gate, "resolve_production_drift_status_from_store", return_value=None):
+            with patch.object(gate, "_current_fuse_trade_date", return_value="2026-12-09"):
+                denied_res = evaluate_portfolio_new_risk_admission(
+                    {**base_portfolio, "fuse_readback": denied}
+                )
+        self.assertEqual(denied_res.disposition, NewRiskDisposition.NEW_RISK_PROHIBITED)
+        self.assertTrue(new_risk_buy_prohibited(denied_res))
+        self.assertIn("FUSE_SESSION_BLOCKED", denied_res.reason_codes)
+        self.assertNotIn("FUSE_ORDERS_BLOCKED", denied_res.reason_codes)
+        self.assertNotIn("FUSE_ELIGIBILITY_BLOCKED", denied_res.reason_codes)
 
     def test_hk_us_and_invalid_market_timezone_resolution(self) -> None:
         from datetime import datetime as _real_dt

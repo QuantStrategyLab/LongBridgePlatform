@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -40,6 +41,7 @@ try:
     from quant_platform_kit.common.strategy_contracts import PositionTarget, StrategyDecision
     from quant_platform_kit.common.models import ExecutionReport, PortfolioSnapshot, Position, QuoteSnapshot
     from quant_platform_kit.common.port_adapters import CallableExecutionPort, CallableMarketDataPort, CallableNotificationPort, CallablePortfolioPort
+    from quant_platform_kit.execution import SessionGuardedExecutionPort
 finally:
     if _original_requests_module is None:
         sys.modules.pop("requests", None)
@@ -374,6 +376,121 @@ class RebalanceServiceNotificationTests(unittest.TestCase):
         self.assertEqual(len(result.pending_orders), 1)
         self.assertEqual(result.pending_orders[0]["status"], "pending_reconciliation")
         self.assertIn("等待最终成交", result.logs[0])
+
+    def test_submit_time_session_guard_halts_cycle_and_records_reason(self):
+        submitted_orders = []
+        attempted_orders = []
+        plan = _build_plan(
+            strategy_symbols=("SOXL", "TQQQ"),
+            risk_symbols=("SOXL", "TQQQ"),
+            targets={"SOXL": 200.0, "TQQQ": 200.0},
+            market_values={"SOXL": 0.0, "TQQQ": 0.0},
+            sellable_quantities={"SOXL": 0, "TQQQ": 0},
+            quantities={"SOXL": 0, "TQQQ": 0},
+            current_min_trade=10.0,
+            trade_threshold_value=10.0,
+            investable_cash=500.0,
+            market_status="Risk on",
+            deploy_ratio_text="70.0%",
+            income_ratio_text="0.0%",
+            income_locked_ratio_text="0.0%",
+            signal_message="SOXL and TQQQ targets",
+            available_cash=500.0,
+            total_strategy_equity=500.0,
+            portfolio_rows=(("SOXL", "TQQQ"),),
+        )
+        guarded_port = SessionGuardedExecutionPort(
+            CallableExecutionPort(submitted_orders.append),
+            calendar_name="NYSE",
+            timezone_name="America/New_York",
+            now=lambda: datetime(2026, 12, 7, 21, 0, 5, tzinfo=timezone.utc),
+        )
+
+        class _CountingPort:
+            def submit_order(self, order_intent):
+                attempted_orders.append(order_intent)
+                return guarded_port.submit_order(order_intent)
+
+        execution_port = _CountingPort()
+
+        result = execute_rebalance_cycle(
+            trade_context=object(),
+            plan=plan,
+            portfolio=plan["portfolio"],
+            execution=plan["execution"],
+            allocation=plan["allocation"],
+            fetch_replanned_state=lambda: (
+                plan,
+                plan["portfolio"],
+                plan["execution"],
+                plan["allocation"],
+            ),
+            market_data_port=CallableMarketDataPort(
+                quote_loader=lambda symbol: QuoteSnapshot(
+                    symbol=symbol,
+                    as_of="2026-12-07",
+                    last_price=100.0,
+                )
+            ),
+            estimate_max_purchase_quantity=lambda *_args, **_kwargs: 5,
+            execution_port=execution_port,
+            notify_issue=lambda _title, _detail: None,
+            translator=build_translator("en"),
+            with_prefix=lambda message: message,
+            limit_sell_discount=0.995,
+            limit_buy_premium=1.0,
+        )
+
+        self.assertFalse(result.action_done)
+        self.assertEqual(submitted_orders, [])
+        # Two buy candidates exist, but the first guard refusal must halt the
+        # cycle before the second order is attempted.
+        self.assertEqual(len(attempted_orders), 1, attempted_orders)
+        self.assertEqual(attempted_orders[0].symbol, "SOXL.US")
+        self.assertEqual(result.execution["execution_status"], "blocked")
+        self.assertEqual(
+            result.execution["session_guard_reason_code"], "FUSE_SESSION_BLOCKED"
+        )
+        self.assertEqual(result.execution["blocked_reason"], "FUSE_SESSION_BLOCKED")
+        self.assertTrue(
+            any("session guard" in note for note in result.note_logs),
+            result.note_logs,
+        )
+
+    def test_live_command_rejection_records_session_guard_reason(self):
+        class _EventStore:
+            def __init__(self):
+                self.events = []
+
+            def append_event(self, command, *, next_state, details):
+                self.events.append((command, next_state, dict(details)))
+                return object()
+
+        for reason in ("FUSE_SESSION_BLOCKED", "calendar_unresolved", "SESSION_CLOCK_INVALID"):
+            with self.subTest(reason=reason):
+                store = _EventStore()
+                result = types.SimpleNamespace(
+                    action_done=False,
+                    pending_orders=(),
+                    execution={
+                        "execution_status": "blocked",
+                        "blocked_reason": reason,
+                        "session_guard_reason_code": reason,
+                    },
+                )
+
+                rebalance_service._record_live_command_outcome(
+                    command=object(), store=store, result=result
+                )
+
+                self.assertEqual(len(store.events), 1)
+                _command, next_state, details = store.events[0]
+                self.assertIs(next_state, ExecutionCommandState.REJECTED)
+                self.assertFalse(details["action_done"])
+                self.assertEqual(details["execution_status"], "blocked")
+                self.assertEqual(details["blocked_reason"], reason)
+                self.assertEqual(details["session_guard_reason_code"], reason)
+                self.assertIn(reason, details["reason_codes"])
 
     def test_small_account_warning_blocks_new_buys_but_not_sells(self):
         submitted_orders = []
@@ -1518,6 +1635,7 @@ class RebalanceServiceNotificationTests(unittest.TestCase):
                     side=order_intent.side,
                     quantity=order_intent.quantity,
                     submitted_price=order_intent.limit_price,
+                    pre_place_check=lambda: None,
                 )
             ),
         )

@@ -203,8 +203,8 @@ DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD = 1000.0
 DEFAULT_MIN_ORDER_NOTIONAL_USD = 100.0
 _FRACTIONAL_BUY_EXECUTION = fractional_buy_execution_enabled(STRATEGY_PROFILE)
 
-def _profile_submit_order(t_ctx, symbol, **kwargs):
-    return main.submit_order(t_ctx, symbol, allow_fractional_shares=main._FRACTIONAL_BUY_EXECUTION, quantity_step=main.FRACTIONAL_BUY_QUANTITY_STEP if main._FRACTIONAL_BUY_EXECUTION else 1.0, **kwargs)
+def _profile_submit_order(t_ctx, symbol, *, pre_place_check=None, **kwargs):
+    return main.submit_order(t_ctx, symbol, allow_fractional_shares=main._FRACTIONAL_BUY_EXECUTION, quantity_step=main.FRACTIONAL_BUY_QUANTITY_STEP if main._FRACTIONAL_BUY_EXECUTION else 1.0, pre_place_check=pre_place_check, **kwargs)
 
 def _profile_estimate_max_purchase_quantity(t_ctx, symbol, **kwargs):
     return main.estimate_max_purchase_quantity(t_ctx, symbol, fractional_shares=main._FRACTIONAL_BUY_EXECUTION, **kwargs)
@@ -263,7 +263,7 @@ def log_position_snapshot(message):
 
 def log_runtime_warning(message):
     print(f'[{main.ACCOUNT_REGION}] [warning] {message}', flush=True)
-BROKER_ADAPTERS = build_runtime_broker_adapters(strategy_symbols=tuple(MANAGED_SYMBOLS), account_hash=ACCOUNT_PREFIX or ACCOUNT_REGION or 'longbridge', fetch_last_price_fn=fetch_last_price, fetch_strategy_account_state_fn=lambda quote_context, trade_context: fetch_strategy_account_state(quote_context, trade_context, list(MANAGED_SYMBOLS), cash_currency=TRADING_CURRENCY, position_log_fn=log_position_snapshot if getattr(RUNTIME_SETTINGS, 'debug_position_snapshot', False) else None, warning_log_fn=log_runtime_warning), submit_order_fn=_profile_submit_order, symbol_suffix=SYMBOL_SUFFIX, currency=TRADING_CURRENCY, cash_only_execution=CASH_ONLY_EXECUTION)
+BROKER_ADAPTERS = build_runtime_broker_adapters(strategy_symbols=tuple(MANAGED_SYMBOLS), account_hash=ACCOUNT_PREFIX or ACCOUNT_REGION or 'longbridge', fetch_last_price_fn=fetch_last_price, fetch_strategy_account_state_fn=lambda quote_context, trade_context: fetch_strategy_account_state(quote_context, trade_context, list(MANAGED_SYMBOLS), cash_currency=TRADING_CURRENCY, position_log_fn=log_position_snapshot if getattr(RUNTIME_SETTINGS, 'debug_position_snapshot', False) else None, warning_log_fn=log_runtime_warning), submit_order_fn=_profile_submit_order, market_calendar=MARKET_CALENDAR, market_timezone=MARKET_TIMEZONE, symbol_suffix=SYMBOL_SUFFIX, currency=TRADING_CURRENCY, cash_only_execution=CASH_ONLY_EXECUTION)
 STRATEGY_ADAPTERS = build_runtime_strategy_adapters(strategy_runtime=STRATEGY_RUNTIME, strategy_profile=STRATEGY_PROFILE, strategy_runtime_config=STRATEGY_RUNTIME_CONFIG, available_inputs=AVAILABLE_INPUTS, benchmark_symbol=BENCHMARK_SYMBOL, signal_text_fn=signal_text, translator=t, broker_adapters=BROKER_ADAPTERS, calculate_rotation_indicators_fn=calculate_rotation_indicators, build_strategy_evaluation_inputs_fn=build_strategy_evaluation_inputs, map_strategy_decision_to_plan_fn=map_strategy_decision_to_plan, execution_policy={'reserved_cash_floor_usd': getattr(RUNTIME_SETTINGS, 'reserved_cash_floor_usd', 0.0), 'reserved_cash_ratio': getattr(RUNTIME_SETTINGS, 'reserved_cash_ratio', 0.0), 'cash_only_execution': CASH_ONLY_EXECUTION}, execution_materials=getattr(STRATEGY_RUNTIME, 'execution_materials', {}), build_strategy_plugin_report_payload_fn=build_strategy_plugin_report_payload, load_configured_strategy_plugin_signals_fn=load_configured_strategy_plugin_signals, parse_strategy_plugin_mounts_fn=parse_strategy_plugin_mounts)
 
 def _safe_haven_cash_substitute_threshold_usd() -> float:
