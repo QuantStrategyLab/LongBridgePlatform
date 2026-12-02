@@ -279,7 +279,7 @@ jobs:
 
       - name: Publish read-only runtime execution evidence
         if: ${{ !inputs.snapshot_only && matrix.target.label == 'PAPER' && env.INSPECT_SG_PROBE_PERMISSIONS != 'true' }}
-        uses: QuantStrategyLab/QuantRuntimeSettings/actions/publish-runtime-execution-evidence@89078885a37a20340e4dd1f23693f05fd6705876
+        uses: QuantStrategyLab/QuantRuntimeSettings/actions/publish-runtime-execution-evidence@cadc13fe327d5f0e1252d9fa9b31b040c9b23003
         with:
           source-id: runtime-reports-longbridge
           report-platform: longbridge
