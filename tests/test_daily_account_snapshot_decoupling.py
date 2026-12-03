@@ -44,6 +44,18 @@ def test_config_allows_service_prefixed_scheduler_override_and_rejects_cross_tar
             mod._config({**env, "ACCOUNT_HISTORY_SCHEDULER_JOB": bad})
         assert exc.value.category == "config_invalid"
 
+    # Also verify public entrypoint converts bad override into a rejected config_invalid result.
+    bad_result = mod.record_daily_account_snapshot(
+        {**env, "ACCOUNT_HISTORY_SCHEDULER_JOB": "other-service-probe-scheduler"},
+        open_store=lambda *_a, **_kw: None,
+        session_factory=lambda: None,
+        http_post=lambda *_a, **_kw: None,
+        now_reader=lambda: datetime.now(timezone.utc),
+    )
+    assert bad_result.status == "error"
+    assert bad_result.category == "config_invalid"
+    assert bad_result.publish_status == "rejected"
+
 
 def test_pre_publish_errors_report_skipped_while_disabled_stays_disabled(
     monkeypatch: pytest.MonkeyPatch,

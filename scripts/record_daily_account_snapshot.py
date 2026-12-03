@@ -523,6 +523,16 @@ def record_daily_account_snapshot(
     return DailyAccountRecordResult("recorded", "", publish_status, publish_category)
 
 
+_SCHEDULER_JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,126}[a-z0-9]$")
+
+
+def _validate_scheduler_job_override(override: str, service: str) -> str:
+    """Validate optional per-target scheduler job override (must keep service prefix)."""
+    if not override.startswith(f"{service}-") or _SCHEDULER_JOB_ID_RE.fullmatch(override) is None:
+        raise _Rejected("config_invalid")
+    return override
+
+
 def _config(env: Mapping[str, str]) -> _Config:
     prefix, bucket, prefix_path = _gcs_prefix(str(env.get("ACCOUNT_HISTORY_GCS_PREFIX") or ""))
     project_id = str(env.get("GOOGLE_CLOUD_PROJECT") or "").strip()
@@ -558,15 +568,11 @@ def _config(env: Mapping[str, str]) -> _Config:
         str(env.get("ACCOUNT_HISTORY_SERVICE_URL") or ""), service=service, region=region
     )
     scheduler_job_override = str(env.get("ACCOUNT_HISTORY_SCHEDULER_JOB") or "").strip()
-    if scheduler_job_override:
-        if (
-            not scheduler_job_override.startswith(f"{service}-")
-            or re.fullmatch(r"[a-z0-9][a-z0-9-]{1,126}[a-z0-9]", scheduler_job_override) is None
-        ):
-            raise _Rejected("config_invalid")
-        scheduler_job = scheduler_job_override
-    else:
-        scheduler_job = f"{service}-probe-scheduler"
+    scheduler_job = (
+        _validate_scheduler_job_override(scheduler_job_override, service)
+        if scheduler_job_override
+        else f"{service}-probe-scheduler"
+    )
     scheduler_resource = f"projects/{project_id}/locations/{region}/jobs/{scheduler_job}"
     return _Config(
         project_id=project_id,
