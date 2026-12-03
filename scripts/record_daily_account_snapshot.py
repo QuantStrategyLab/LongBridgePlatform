@@ -424,7 +424,11 @@ def record_daily_account_snapshot(
         return DailyAccountRecordResult("disabled", publish_status="disabled")
     mode = env.get("ACCOUNT_HISTORY_OBSERVATION_MODE") or "scheduler_archive"
     if mode != "scheduler_archive":
-        return DailyAccountRecordResult("error", "independent_entrypoint_required" if mode == "independent_get" else "observation_mode_invalid")
+        return DailyAccountRecordResult(
+            "error",
+            "independent_entrypoint_required" if mode == "independent_get" else "observation_mode_invalid",
+            publish_status="skipped",
+        )
     if diagnostics is not None:
         diagnostics.clear()
         diagnostics.update(dict.fromkeys(_SNAPSHOT_DIAGNOSTIC_COUNTERS, 0), phase="config")
@@ -441,10 +445,10 @@ def record_daily_account_snapshot(
         job = _scheduler_get(session, config)
     except _Rejected as rejected:
         _close(session)
-        return DailyAccountRecordResult("error", rejected.category)
+        return DailyAccountRecordResult("error", rejected.category, publish_status="skipped")
     except Exception:
         _close(session)
-        return DailyAccountRecordResult("error", "scheduler_read_failed")
+        return DailyAccountRecordResult("error", "scheduler_read_failed", publish_status="skipped")
 
     paused_resumable = (
         config.target_id in _PAUSED_PROBE_CONTRACTS and job.get("state") == "PAUSED"
@@ -480,10 +484,10 @@ def record_daily_account_snapshot(
             _snapshot_diagnostic(diagnostics, phase="scheduler_run")
             _scheduler_run(session, config)
     except _Rejected as rejected:
-        return DailyAccountRecordResult("error", rejected.category)
+        return DailyAccountRecordResult("error", rejected.category, publish_status="skipped")
     except Exception:
         category = "scheduler_run_unknown" if not paused_resumable else "scheduler_transition_failed"
-        return DailyAccountRecordResult("error", category)
+        return DailyAccountRecordResult("error", category, publish_status="skipped")
     finally:
         _close(session)
 
@@ -553,7 +557,13 @@ def _config(env: Mapping[str, str]) -> _Config:
     service_url = _service_url(
         str(env.get("ACCOUNT_HISTORY_SERVICE_URL") or ""), service=service, region=region
     )
-    scheduler_job = f"{service}-probe-scheduler"
+    scheduler_job_override = str(env.get("ACCOUNT_HISTORY_SCHEDULER_JOB") or "").strip()
+    if scheduler_job_override:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,127}", scheduler_job_override) is None:
+            raise _Rejected("config_invalid")
+        scheduler_job = scheduler_job_override
+    else:
+        scheduler_job = f"{service}-probe-scheduler"
     scheduler_resource = f"projects/{project_id}/locations/{region}/jobs/{scheduler_job}"
     return _Config(
         project_id=project_id,
