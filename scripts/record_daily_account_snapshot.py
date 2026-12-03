@@ -559,7 +559,10 @@ def _config(env: Mapping[str, str]) -> _Config:
     )
     scheduler_job_override = str(env.get("ACCOUNT_HISTORY_SCHEDULER_JOB") or "").strip()
     if scheduler_job_override:
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,127}", scheduler_job_override) is None:
+        if (
+            not scheduler_job_override.startswith(f"{service}-")
+            or re.fullmatch(r"[a-z0-9][a-z0-9-]{1,126}[a-z0-9]", scheduler_job_override) is None
+        ):
             raise _Rejected("config_invalid")
         scheduler_job = scheduler_job_override
     else:
