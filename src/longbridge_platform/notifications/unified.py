@@ -704,15 +704,23 @@ def publish_attention(decision, *, recover, telegram_sender=None):
         return {"sent": 0, "skipped": 0, "failed": 1}
 
 
-def _emit_paused_receipt(env, *, current, store=None):
-    """Write one explicit paused candidate without reading reports or brokers."""
+def _completed_sgt_business_day(current):
+    """Return the completed SGT business day matching emit_archived's window."""
     from datetime import timedelta
     from .digest_snapshot.unified_contract import sgt_business_window
+    window = sgt_business_window(current)
+    return (window.start - timedelta(days=1)).date().isoformat()
+
+
+def _emit_paused_receipt(env, *, current, store=None):
+    """Write one explicit paused candidate without reading reports or brokers."""
     from .unified_store import validate_prefix
+    if env.get("RUNTIME_TARGET_ENABLED") != "false":
+        raise ValueError("notification_target_binding_conflict")
     identity, _ = target_binding(env, allow_disabled=True)
     validate_prefix(env.get("DIGEST_CANDIDATES_GCS_URI", ""))
-    # Align with emit_archived's completed business window (previous SGT business day).
-    day = sgt_business_window(current - timedelta(days=1)).business_day.isoformat()
+    validate_prefix(env.get("QSL_NOTIFICATION_MARKER_GCS_URI", ""))
+    day = _completed_sgt_business_day(current)
     slot = str(env.get("DIGEST_STORE_TARGET") or "")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", slot):
         raise ValueError("candidate_store_identity_missing")

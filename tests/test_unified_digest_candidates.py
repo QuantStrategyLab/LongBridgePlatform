@@ -373,3 +373,90 @@ def test_paused_receipt_requires_disabled_target():
     with pytest.raises(ValueError, match="candidate_source_absent"):
         unified.emit_archived(env, now=NOW, read=lambda args: [], store=store)
     assert store.backing == {}
+    with pytest.raises(ValueError, match="notification_target_binding_conflict"):
+        unified._emit_paused_receipt(env, current=NOW, store=store)
+
+
+def test_paused_receipt_fails_closed_when_real_runs_exist_in_state():
+    store = MemoryStore()
+    run_env = {
+        **candidate_env(),
+        "DIGEST_CANDIDATES_GCS_URI": "gs://example-candidates/notification",
+        "QSL_NOTIFICATION_MARKER_GCS_URI": "gs://example-markers/notification",
+    }
+    # Persist a genuine run on 2026-10-15 (the completed SGT business day for NOW=2026-10-16T02:00Z).
+    event = unified.make_event(
+        "routine_cycle", env=run_env, run_id="synthetic-run",
+        occurred_at="2026-10-15T14:00:00Z", order_count=0, fill_count=0,
+    ).to_candidate()
+    unified.persist_candidate(event, env=run_env, store=store)
+    state_key = next(k for k in store.backing if k.startswith("candidate_state/"))
+    assert store.backing[state_key][1]["notification_source_runs"], "persist_candidate must populate notification_source_runs"
+    before = deepcopy(store.backing)
+    with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
+        unified.emit_archived(paused_env(), now=NOW, read=forbidden, store=store)
+    assert store.backing == before
+
+
+def test_paused_receipt_fail_closed_guards_scope_history_cas_and_marker_prefix():
+    env = paused_env()
+    identity, _ = unified.target_binding(env, allow_disabled=True)
+    key = f"{identity['platform_id']}/2026-10-15/synthetic-slot"
+
+    # 1. Existing candidate object without candidate_state -> history unknown.
+    history_store = MemoryStore()
+    assert history_store.compare_and_set(key, None, {"schema_version": "qsl.digest_candidates.v1", "runs": []})
+    with pytest.raises(ValueError, match="notification_candidate_history_unknown"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=history_store)
+
+    # 2. Scope key conflict -> fail closed.
+    scope_store = MemoryStore()
+    assert scope_store.compare_and_set(
+        f"candidate_state/{key}", None,
+        {"schema_version": "qsl.digest_candidates.v1", "notification_scope_key": "different-scope",
+         "notification_events": {}, "notification_source_runs": {}, "notification_conflicts": [], "runs": []},
+    )
+    with pytest.raises(ValueError, match="notification_candidate_scope_conflict"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=scope_store)
+
+    # 3. Concurrent CAS failure -> CandidatePersistenceError.
+    class FailingCasStore(MemoryStore):
+        def compare_and_set(self, _key, _version, _value):
+            return False
+
+    with pytest.raises(unified.CandidatePersistenceError, match="notification_candidate_concurrent_update"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=FailingCasStore())
+
+    # 4. Missing marker store prefix fails closed even when store is injected.
+    missing_marker = paused_env()
+    missing_marker.pop("QSL_NOTIFICATION_MARKER_GCS_URI")
+    with pytest.raises(ValueError, match="notification_store_configuration_missing"):
+        unified.emit_archived(missing_marker, now=NOW, read=forbidden, store=MemoryStore())
+
+
+@pytest.mark.parametrize("stamp,expected_day", [
+    (datetime(2026, 10, 16, 2, 0, tzinfo=timezone.utc), "2026-10-15"),   # Fri 10:00 SGT -> Thu
+    (datetime(2026, 10, 18, 2, 0, tzinfo=timezone.utc), "2026-10-17"),   # Sun 10:00 SGT -> Sat
+    (datetime(2026, 10, 19, 2, 0, tzinfo=timezone.utc), "2026-10-18"),   # Mon 10:00 SGT -> Sun
+    (datetime(2026, 10, 16, 21, 59, tzinfo=timezone.utc), "2026-10-15"), # Sat 05:59 SGT (still Fri window) -> Thu
+    (datetime(2026, 10, 16, 22, 0, tzinfo=timezone.utc), "2026-10-16"),  # Sat 06:00 SGT (new Sat window) -> Fri
+])
+def test_paused_receipt_completed_business_day_matches_sgt_window(stamp, expected_day):
+    store = MemoryStore()
+    unified.emit_archived(paused_env(), now=stamp, read=forbidden, store=store)
+    row = candidate_payload(store)["runs"][0]
+    assert row["business_day"] == expected_day
+    assert row["source_run_id"] == f"paused-{expected_day}"
+
+
+def test_explicit_none_in_existing_observation_counts_is_preserved_cleanly():
+    env = candidate_env()
+    store = MemoryStore()
+    fact = candidate_event(env)
+    unified.persist_candidate(fact, env=env, store=store, observation_counts=None)
+    state_key = next(k for k in store.backing if k.startswith("candidate_state/"))
+    version, state = store.read(state_key)
+    state["notification_source_runs"][fact["source_run_id"]]["routine_observation_counts"] = None
+    assert store.compare_and_set(state_key, version, state)
+    unified.persist_candidate(fact, env=env, store=store, observation_counts={"watch": 1})
+    assert candidate_payload(store)["runs"][0]["routine_observation_counts"] == {"watch": 1}
