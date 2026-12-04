@@ -398,6 +398,24 @@ def test_paused_receipt_fails_closed_when_real_runs_exist_in_state():
     assert store.backing == before
 
 
+def test_real_run_fails_closed_when_paused_receipt_already_exists():
+    store = MemoryStore()
+    unified.emit_archived(paused_env(), now=NOW, read=forbidden, store=store)
+    before = deepcopy(store.backing)
+    run_env = {
+        **candidate_env(),
+        "DIGEST_CANDIDATES_GCS_URI": "gs://example-candidates/notification",
+        "QSL_NOTIFICATION_MARKER_GCS_URI": "gs://example-markers/notification",
+    }
+    event = unified.make_event(
+        "routine_cycle", env=run_env, run_id="synthetic-run",
+        occurred_at="2026-10-15T14:00:00Z", order_count=0, fill_count=0,
+    ).to_candidate()
+    with pytest.raises(ValueError, match="candidate_non_execution_conflict"):
+        unified.persist_candidate(event, env=run_env, store=store)
+    assert store.backing == before
+
+
 def test_paused_receipt_fail_closed_guards_scope_history_cas_and_marker_prefix():
     env = paused_env()
     identity, _ = unified.target_binding(env, allow_disabled=True)

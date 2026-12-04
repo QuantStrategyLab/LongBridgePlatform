@@ -189,6 +189,8 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         # as whole-run counters. Archive run facts below own those counters.
         fact_key = f"{fact_key}-{_hash(event)}"
     events[fact_key] = event
+    if any(isinstance(row, Mapping) and row.get("reason_code") == "paused" for row in (previous.get("runs") or ())):
+        raise ValueError("candidate_non_execution_conflict")
     sources = dict(previous.get("notification_source_runs") or {})
     if not_run:
         if actually_ran or event["order_count"] is not None or event["fill_count"] is not None:
@@ -765,9 +767,9 @@ def emit_archived(env, *, now=None, read=None, store=None):
     from .digest_snapshot.digest_archive import _read
     from .digest_snapshot.unified_contract import sgt_business_window
     from datetime import timedelta
-    disabled = env.get("RUNTIME_TARGET_ENABLED") == "false"
-    paused_receipt = disabled and env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true"
-    if disabled and not paused_receipt:
+    outer_disabled = env.get("RUNTIME_TARGET_ENABLED") == "false"
+    paused_receipt = outer_disabled and env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true"
+    if outer_disabled and not paused_receipt:
         return {"status": "target_disabled", "uploaded": False}
     values = env.get("DIGEST_TARGET_BINDINGS_JSON", "").strip()
     if values:
@@ -779,9 +781,9 @@ def emit_archived(env, *, now=None, read=None, store=None):
             raise ValueError("notification_matrix_binding_unknown")
         env = {**env, **selected[0], "DIGEST_TARGET_BINDINGS_JSON": ""}
     current = _stamp(now or datetime.now(timezone.utc))
-    if disabled:
-        if env.get("RUNTIME_TARGET_ENABLED") != "false":
-            raise ValueError("notification_target_binding_conflict")
+    if outer_disabled and env.get("RUNTIME_TARGET_ENABLED") != "false":
+        raise ValueError("notification_target_binding_conflict")
+    if env.get("RUNTIME_TARGET_ENABLED") == "false":
         if env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true":
             return _emit_paused_receipt(env, current=current, store=store)
         return {"status": "target_disabled", "uploaded": False}
