@@ -100,6 +100,23 @@ persistence failures have their existing issue notifications. Explicit
 also mutes issue notifications. These isolated validation paths keep their existing behavior;
 attention classification here is not proof that those sinks deliver errors.
 
+When a runtime target is intentionally paused (`RUNTIME_TARGET_ENABLED=false`),
+`emit_archived` returns `status="target_disabled"` without reading reports or uploading
+by default. Setting `LONGBRIDGE_EMIT_PAUSED_RECEIPT=true` opts into writing a single
+explicit paused candidate row (`schema_version="qsl.digest_candidates.v1"`,
+`actually_ran=false`, `execution_status="not_run"`, `reason_code="paused"`,
+`order_count=null`, `fill_count=null`, `cycle_count=0`, `field_status` marking orders
+and fills `"unknown"`) for the previous SGT window date and returning `status="paused"`
+with zero broker or archive-report reads. It fails closed if `RUNTIME_TARGET_ENABLED` is
+not `"false"`, if candidate or marker store prefixes are missing, or if candidate state
+already records real runs (`notification_paused_contradicts_runs`); conversely,
+`persist_candidate` refuses to record runs on top of a paused receipt for the same window
+(`candidate_non_execution_conflict`). Residual limitation: because the paused path
+deliberately performs zero `EXECUTION_REPORT_GCS_URI` archive reads, it cannot detect an
+out-of-band execution report whose candidate-state write previously failed; only enable
+`LONGBRIDGE_EMIT_PAUSED_RECEIPT=true` on targets whose scheduler and runtime execution
+are confirmed disabled.
+
 ## Direct vs snapshot-backed profiles
 
 Direct runtime profiles can usually run from market history or portfolio state. Snapshot-backed profiles need a current artifact bundle from the matching snapshot pipeline before this platform should execute them. The platform should not invent strategy eligibility; it should consume the status and artifacts published by the strategy and snapshot repositories.
