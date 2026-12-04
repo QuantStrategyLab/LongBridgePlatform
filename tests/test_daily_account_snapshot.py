@@ -2510,6 +2510,50 @@ def test_archived_only_fails_closed_when_newer_candidate_read_fails_or_times_out
     assert spies.posts == []
 
 
+def test_archived_only_fails_closed_on_read_generation_mismatch_and_timeout(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    # 1. Generation mismatch on newer candidate raises _Rejected("generation_changed")
+    # inside candidate_phase == "read" and must never fall back to the older snapshot.
+    older = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    newer_gen = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    newer_gen.error = RuntimeError("412 precondition generation mismatch")
+    spies_gen = _archived_spies([older, newer_gen])
+    res_gen, spies_gen = _record_archived(env, spies_gen)
+    assert res_gen.status == "error"
+    assert res_gen.category == "generation_changed"
+    assert spies_gen.posts == []
+
+    # 2. Deadline exhaustion on newer candidate raises _Rejected("observation_timeout")
+    # inside candidate_phase == "read" and must never fall back to the older snapshot.
+    older_t = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    newer_t = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    spies_to = _archived_spies([older_t, newer_t])
+    ticks = iter([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, float(snapshots.WAIT_SECONDS + 10)])
+    last_tick = [0.0]
+
+    def _monotonic():
+        val = next(ticks, float(snapshots.WAIT_SECONDS + 10))
+        last_tick[0] = val
+        return val
+
+    res_to = snapshots.record_daily_account_snapshot(
+        env,
+        open_store=spies_to.open_store,
+        session_factory=spies_to.session_factory,
+        http_post=spies_to.http_post,
+        now_reader=lambda: ARCHIVED_NOW,
+        monotonic=_monotonic,
+    )
+    assert res_to.status == "error"
+    assert res_to.category == "observation_timeout"
+    assert spies_to.posts == []
+
+
 def test_archived_only_rechecks_freshness_even_when_sync_disabled(monkeypatch):
     env = _archived_env(monkeypatch)
     spies = _archived_spies([_object(_history())])
