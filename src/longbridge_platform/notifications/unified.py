@@ -67,7 +67,11 @@ def routing_env(env=None):
 
 def target_binding(env=None, *, report=None, allow_disabled=False):
     env = os.environ if env is None else env
-    if not allow_disabled and env.get("RUNTIME_TARGET_ENABLED") != "true":
+    enabled_flag = env.get("RUNTIME_TARGET_ENABLED")
+    if allow_disabled:
+        if enabled_flag not in ("true", "false"):
+            raise ValueError("notification_target_not_enabled")
+    elif enabled_flag != "true":
         raise ValueError("notification_target_not_enabled")
     target = json.loads(env.get("RUNTIME_TARGET_JSON") or "{}")
     if not isinstance(target, dict) or any(key not in target for key in _TARGET_KEYS):
@@ -80,7 +84,10 @@ def target_binding(env=None, *, report=None, allow_disabled=False):
             or any(not isinstance(value, str) or not value.strip() for value in target["account_selector"])
             or any(not isinstance(target[key], str) or not target[key].strip() for key in _TARGET_KEYS[:-1] if key != "account_selector")):
         raise ValueError("notification_target_binding_missing")
-    if not allow_disabled and target.get("runtime_target_enabled") is False:
+    if allow_disabled:
+        if enabled_flag == "false" and target.get("runtime_target_enabled") is True:
+            raise ValueError("notification_target_binding_conflict")
+    elif target.get("runtime_target_enabled") is False:
         raise ValueError("notification_target_not_enabled")
     if report is not None:
         source = report.get("runtime_target")
@@ -210,6 +217,8 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
             observation_counts = (_REPORT.get().get("summary") or {}).get("routine_observation_counts")
         has_old_observations = "routine_observation_counts" in old_source
         old_observations = old_source.get("routine_observation_counts")
+        if has_old_observations and old_observations is not None and not isinstance(old_observations, Mapping):
+            raise ValueError("candidate_plugin_observations_invalid")
         if observation_counts is not None:
             allowed = {"watch", "opportunity_watch", "panic_reversal", "taco_rebound"}
             if not isinstance(observation_counts, Mapping) or any(k not in allowed or type(v) is not int or v < 0 for k, v in observation_counts.items()):
@@ -219,7 +228,7 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
             # any transition between empty/null and non-empty observations on an
             # already-recorded key still fails closed as a conflict.
             if has_old_observations:
-                old_norm = dict(old_observations) if isinstance(old_observations, Mapping) else {}
+                old_norm = dict(old_observations) if old_observations is not None else {}
                 if old_norm != dict(observation_counts):
                     raise ValueError("candidate_plugin_observations_conflict")
             source["routine_observation_counts"] = dict(observation_counts)
@@ -732,10 +741,16 @@ def _emit_paused_receipt(env, *, current, store=None):
     if not previous and store.read(key)[1] is not None:
         raise ValueError("notification_candidate_history_unknown")
     if previous:
+        if (not isinstance(previous, Mapping)
+                or previous.get("schema_version") != "qsl.digest_candidates.v1"
+                or not isinstance(previous.get("notification_events", {}), Mapping)
+                or not isinstance(previous.get("notification_conflicts", []), list)
+                or not isinstance(previous.get("runs", []), list)):
+            raise ValueError("notification_candidate_history_unknown")
         if previous.get("notification_scope_key") != _hash(identity):
             raise ValueError("notification_candidate_scope_conflict")
         if previous.get("notification_source_runs") or any(
-            isinstance(item, Mapping) and item.get("reason_code") != "paused"
+            not isinstance(item, Mapping) or item.get("reason_code") != "paused"
             for item in (previous.get("runs") or ())
         ):
             raise ValueError("notification_paused_contradicts_runs")

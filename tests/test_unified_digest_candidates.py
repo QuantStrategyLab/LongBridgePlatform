@@ -540,3 +540,56 @@ def test_matrix_disabled_without_paused_flag_fails_closed():
     }])
     with pytest.raises(ValueError, match="notification_target_not_enabled"):
         unified.emit_archived(env, now=NOW, read=forbidden, store=MemoryStore())
+
+
+def test_paused_receipt_rejects_corrupt_state_schema_slot_and_json_enablement_conflict():
+    env = paused_env()
+    identity, _ = unified.target_binding(env, allow_disabled=True)
+    key = f"{identity['platform_id']}/2026-10-15/synthetic-slot"
+
+    # 1. Non-Mapping entry in previous['runs'] fails closed instead of being overwritten.
+    corrupt_run_store = MemoryStore()
+    assert corrupt_run_store.compare_and_set(
+        f"candidate_state/{key}", None,
+        {"schema_version": "qsl.digest_candidates.v1", "notification_scope_key": unified._hash(identity),
+         "notification_events": {}, "notification_source_runs": {}, "notification_conflicts": [],
+         "runs": ["legacy-string-row"]},
+    )
+    with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=corrupt_run_store)
+
+    # 2. Unknown schema_version in previous state fails closed.
+    future_schema_store = MemoryStore()
+    assert future_schema_store.compare_and_set(
+        f"candidate_state/{key}", None,
+        {"schema_version": "qsl.digest_candidates.v2", "notification_scope_key": unified._hash(identity),
+         "notification_events": {}, "notification_source_runs": {}, "notification_conflicts": [], "runs": []},
+    )
+    with pytest.raises(ValueError, match="notification_candidate_history_unknown"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=future_schema_store)
+
+    # 3. RUNTIME_TARGET_ENABLED=false with JSON runtime_target_enabled=True fails closed.
+    conflict_env = paused_env()
+    target_json = json.loads(conflict_env["RUNTIME_TARGET_JSON"])
+    target_json["runtime_target_enabled"] = True
+    conflict_env["RUNTIME_TARGET_JSON"] = json.dumps(target_json)
+    with pytest.raises(ValueError, match="notification_target_binding_conflict"):
+        unified.emit_archived(conflict_env, now=NOW, read=forbidden, store=MemoryStore())
+
+    # 4. Invalid DIGEST_STORE_TARGET slot fails closed.
+    bad_slot_env = paused_env()
+    bad_slot_env["DIGEST_STORE_TARGET"] = "Invalid/Slot"
+    with pytest.raises(ValueError, match="candidate_store_identity_missing"):
+        unified.emit_archived(bad_slot_env, now=NOW, read=forbidden, store=MemoryStore())
+
+    # 5. Corrupt non-Mapping stored routine_observation_counts fails closed.
+    cand_env = candidate_env()
+    obs_store = MemoryStore()
+    fact = candidate_event(cand_env)
+    unified.persist_candidate(fact, env=cand_env, store=obs_store, observation_counts=None)
+    state_key = next(k for k in obs_store.backing if k.startswith("candidate_state/"))
+    version, state = obs_store.read(state_key)
+    state["notification_source_runs"][fact["source_run_id"]]["routine_observation_counts"] = "corrupt"
+    assert obs_store.compare_and_set(state_key, version, state)
+    with pytest.raises(ValueError, match="candidate_plugin_observations_invalid"):
+        unified.persist_candidate(fact, env=cand_env, store=obs_store, observation_counts={})
