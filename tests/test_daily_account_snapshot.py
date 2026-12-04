@@ -2580,7 +2580,7 @@ def test_archived_only_reports_stale_across_weekend_archive(monkeypatch):
     assert spies.posts == []
 
 
-def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code(tmp_path):
+def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code(tmp_path, monkeypatch):
     import os
     import re
     import subprocess
@@ -2619,6 +2619,45 @@ def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_
     assert "project_id" not in dumped
     assert "example-gcp-proj" not in dumped
     assert "<redacted-project>" in dumped
+
+    # Verify the real script's success path emits a single valid JSON document that
+    # the workflow's one-line scrubber parses cleanly while removing project_id everywhere.
+    import base64
+    import io
+    import time
+    from scripts import inspect_longport_token_expiry as token_expiry
+
+    future_payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": int(time.time() + 60 * 86400)}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    fake_jwt = f"hdr.{future_payload}.sig"
+    monkeypatch.setattr(token_expiry, "access_secret_latest", lambda *_a, **_k: fake_jwt)
+    captured = io.StringIO()
+    orig_stdout = sys.stdout
+    try:
+        sys.stdout = captured
+        rc = token_expiry.main(
+            ["--project", "example-gcp-proj", "--target", "sg", "--warn-days", "30"],
+        )
+    finally:
+        sys.stdout = orig_stdout
+    assert rc == 0
+    real_stdout = captured.getvalue()
+    parsed_real = json.loads(real_stdout)
+    assert parsed_real["project_id"] == "example-gcp-proj"
+    real_out = tmp_path / "real_out.json"
+    real_out.write_text(real_stdout, encoding="utf-8")
+    real_scrub = subprocess.run(
+        [sys.executable, "-c", scrub_code, str(real_out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cleaned_real = json.loads(real_scrub.stdout)
+    assert "project_id" not in json.dumps(cleaned_real)
+    assert "example-gcp-proj" not in real_scrub.stdout
+    assert "longport-token-sg" in real_scrub.stdout
 
     # Verify the real script exits non-zero on invalid args (and does not emit bogus stdout)
     # so `set -euo pipefail` + temp-file redirection fails the job instead of passing a pipeline.
