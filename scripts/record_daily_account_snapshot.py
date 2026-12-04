@@ -580,16 +580,10 @@ def _record_archived_only(
     except _Rejected as rejected:
         return DailyAccountRecordResult("error", rejected.category, publish_status="skipped")
     if not fresh:
-        if sync_config is None:
-            return DailyAccountRecordResult(
-                "error",
-                "observation_stale",
-                publish_status="skipped",
-                publish_category="observation_stale",
-            )
         return DailyAccountRecordResult(
-            "recorded",
-            publish_status="rejected",
+            "error",
+            "observation_stale",
+            publish_status="rejected" if sync_config is not None else "skipped",
             publish_category="observation_stale",
         )
     if sync_config is None:

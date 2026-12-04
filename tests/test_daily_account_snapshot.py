@@ -2381,7 +2381,8 @@ def test_archived_only_rechecks_freshness_immediately_before_publish(monkeypatch
 
     result, spies = _record_archived(env, spies, times=[ARCHIVED_NOW, after_window])
 
-    assert result.status == "recorded"
+    assert result.status == "error"
+    assert result.category == "observation_stale"
     assert result.publish_status == "rejected"
     assert result.publish_category == "observation_stale"
     assert spies.posts == []
@@ -2466,7 +2467,7 @@ def test_token_expiry_workflow_reads_cloud_identity_from_secrets_only():
     assert "contents: read" in workflow and "id-token: write" in workflow
     assert "set -x" not in workflow
     assert 'if k != "project_id"' in workflow
-    assert 'obj.replace(project_id, "<redacted-project>")' in workflow
+    assert 'o.replace(pid, "<redacted-project>")' in workflow
     for line in workflow.splitlines():
         if "GITHUB_STEP_SUMMARY" in line:
             assert "GCP_" not in line and "secrets." not in line
@@ -2579,21 +2580,20 @@ def test_archived_only_reports_stale_across_weekend_archive(monkeypatch):
     assert spies.posts == []
 
 
-def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code():
+def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code(tmp_path):
+    import os
+    import re
+    import subprocess
+    import sys
+
     workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "inspect-longport-token-expiry.yml"
     workflow_text = workflow_path.read_text(encoding="utf-8")
     assert "set -euo pipefail" in workflow_text
     assert 'tmp_out="$(mktemp)"' in workflow_text
-    assert 'if k != "project_id"' in workflow_text
-    assert 'obj.replace(project_id, "<redacted-project>")' in workflow_text
+    match = re.search(r"python -c '([^']+)' \"\$tmp_out\"", workflow_text)
+    assert match is not None, "workflow must invoke one-line python -c scrubber on $tmp_out"
+    scrub_code = match.group(1)
 
-    # Execute the exact embedded scrub logic against nested project_id keys and string occurrences.
-    marker_start = workflow_text.index("          def scrub(obj):")
-    marker_end = workflow_text.index('          print(json.dumps(scrub(data), sort_keys=True))')
-    snippet = "\n".join(line[10:] for line in workflow_text[marker_start:marker_end].splitlines())
-    namespace: dict[str, object] = {"project_id": "example-gcp-proj"}
-    exec(snippet, namespace)
-    scrub = namespace["scrub"]
     sample = {
         "project_id": "example-gcp-proj",
         "results": [
@@ -2604,8 +2604,30 @@ def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_
             }
         ],
     }
-    cleaned = scrub(sample)
+    tmp_json = tmp_path / "out.json"
+    tmp_json.write_text(json.dumps(sample), encoding="utf-8")
+    env = {**os.environ, "GCP_PROJECT_ID": "example-gcp-proj"}
+    proc = subprocess.run(
+        [sys.executable, "-c", scrub_code, str(tmp_json)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cleaned = json.loads(proc.stdout)
     dumped = json.dumps(cleaned, sort_keys=True)
     assert "project_id" not in dumped
     assert "example-gcp-proj" not in dumped
     assert "<redacted-project>" in dumped
+
+    # Verify the real script exits non-zero on invalid args (and does not emit bogus stdout)
+    # so `set -euo pipefail` + temp-file redirection fails the job instead of passing a pipeline.
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "inspect_longport_token_expiry.py"
+    fail_proc = subprocess.run(
+        [sys.executable, str(script_path), "--project", "example-gcp-proj"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail_proc.returncode == 2
+    assert fail_proc.stdout == ""

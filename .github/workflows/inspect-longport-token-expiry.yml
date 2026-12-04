@@ -67,18 +67,5 @@ jobs:
             --project "$GCP_PROJECT_ID" \
             --target "$TARGET" \
             --warn-days "$WARN_DAYS" > "$tmp_out"
-          python - "$tmp_out" <<'PY' | tee "$GITHUB_STEP_SUMMARY"
-          import json, os, sys
-          raw = open(sys.argv[1], encoding="utf-8").read()
-          data = json.loads(raw)
-          project_id = os.environ.get("GCP_PROJECT_ID", "")
-          def scrub(obj):
-              if isinstance(obj, dict):
-                  return {k: scrub(v) for k, v in obj.items() if k != "project_id"}
-              if isinstance(obj, list):
-                  return [scrub(v) for v in obj]
-              if isinstance(obj, str) and project_id:
-                  return obj.replace(project_id, "<redacted-project>")
-              return obj
-          print(json.dumps(scrub(data), sort_keys=True))
-          PY
+          python -c 'import json, os, sys; pid = os.environ.get("GCP_PROJECT_ID", ""); scrub = lambda o: ({k: scrub(v) for k, v in o.items() if k != "project_id"} if isinstance(o, dict) else [scrub(v) for v in o] if isinstance(o, list) else (o.replace(pid, "<redacted-project>") if isinstance(o, str) and pid else o)); print(json.dumps(scrub(json.loads(open(sys.argv[1], encoding="utf-8").read())), sort_keys=True))' "$tmp_out" \
+            | tee "$GITHUB_STEP_SUMMARY"
