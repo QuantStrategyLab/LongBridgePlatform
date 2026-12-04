@@ -38,24 +38,6 @@ from quant_platform_kit.common.quantity import (
 )
 from quant_platform_kit.common.models import OrderIntent
 from quant_platform_kit.execution import SessionGuardRejected
-
-
-@dataclass(frozen=True)
-class ExecutionCycleResult:
-    plan: dict
-    portfolio: dict
-    execution: dict
-    allocation: dict
-    logs: tuple[str, ...]
-    skip_logs: tuple[str, ...]
-    note_logs: tuple[str, ...]
-    action_done: bool
-    dry_run_orders: tuple[dict, ...] = ()
-    pending_orders: tuple[dict, ...] = ()
-    quote_snapshots: tuple[dict, ...] = ()
-    notification_attention_reason_codes: tuple[str, ...] = ()
-
-
 from longbridge_platform.application._execution_sizing_helpers import (
     DEFAULT_BUY_QUANTITY_STEP as DEFAULT_BUY_QUANTITY_STEP,
     DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD as DEFAULT_SAFE_HAVEN_CASH_SUBSTITUTE_THRESHOLD_USD,
@@ -103,6 +85,22 @@ from longbridge_platform.application._execution_sizing_helpers import (
     record_small_account_whole_share_bootstrap_notes as record_small_account_whole_share_bootstrap_notes,
     safe_quote_last_price as safe_quote_last_price,
 )
+
+
+@dataclass(frozen=True)
+class ExecutionCycleResult:
+    plan: dict
+    portfolio: dict
+    execution: dict
+    allocation: dict
+    logs: tuple[str, ...]
+    skip_logs: tuple[str, ...]
+    note_logs: tuple[str, ...]
+    action_done: bool
+    dry_run_orders: tuple[dict, ...] = ()
+    pending_orders: tuple[dict, ...] = ()
+    quote_snapshots: tuple[dict, ...] = ()
+    notification_attention_reason_codes: tuple[str, ...] = ()
 
 
 def _apply_small_account_whole_share_compatibility(
