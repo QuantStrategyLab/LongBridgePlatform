@@ -208,25 +208,23 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         old_source = sources.get(run_id, {})
         if observation_counts is None and _REPORT.get() is not None:
             observation_counts = (_REPORT.get().get("summary") or {}).get("routine_observation_counts")
+        has_old_observations = "routine_observation_counts" in old_source
         old_observations = old_source.get("routine_observation_counts")
         if observation_counts is not None:
             allowed = {"watch", "opportunity_watch", "panic_reversal", "taco_rebound"}
             if not isinstance(observation_counts, Mapping) or any(k not in allowed or type(v) is not int or v < 0 for k, v in observation_counts.items()):
                 raise ValueError("candidate_plugin_observations_invalid")
-            # An explicit empty map and an omitted/null map both mean "no
-            # routine signals observed". Only non-empty observations are facts
-            # that must agree; never invent an empty key when neither side
-            # supplied one.
-            if old_observations not in (None, {}):
-                if old_observations != observation_counts:
+            # An explicit empty map {} and an explicit null value both mean "no
+            # routine signals observed", so they reconcile cleanly with each other;
+            # any transition between empty/null and non-empty observations on an
+            # already-recorded key still fails closed as a conflict.
+            if has_old_observations:
+                old_norm = dict(old_observations) if isinstance(old_observations, Mapping) else {}
+                if old_norm != dict(observation_counts):
                     raise ValueError("candidate_plugin_observations_conflict")
-            elif old_observations == {} and observation_counts:
-                raise ValueError("candidate_plugin_observations_conflict")
             source["routine_observation_counts"] = dict(observation_counts)
-        elif old_observations not in (None, {}):
+        elif has_old_observations:
             source["routine_observation_counts"] = old_observations
-        elif old_observations == {}:
-            source["routine_observation_counts"] = {}
         if old_source.get("not_run"):
             raise ValueError("candidate_non_execution_conflict")
         for name in ("order_count", "fill_count", "preview_count"):
@@ -761,6 +759,10 @@ def _emit_paused_receipt(env, *, current, store=None):
     return {"status": "paused", "uploaded": True, "runs": 0}
 
 
+def _paused_receipt_enabled(env):
+    return str(env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT") or "").strip().lower() == "true"
+
+
 def emit_archived(env, *, now=None, read=None, store=None):
     """Catch up the completed window from existing reports, including PAPER.
 
@@ -771,8 +773,7 @@ def emit_archived(env, *, now=None, read=None, store=None):
     from .digest_snapshot.unified_contract import sgt_business_window
     from datetime import timedelta
     outer_disabled = env.get("RUNTIME_TARGET_ENABLED") == "false"
-    paused_receipt = outer_disabled and env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true"
-    if outer_disabled and not paused_receipt:
+    if outer_disabled and not _paused_receipt_enabled(env):
         return {"status": "target_disabled", "uploaded": False}
     values = env.get("DIGEST_TARGET_BINDINGS_JSON", "").strip()
     if values:
@@ -786,9 +787,9 @@ def emit_archived(env, *, now=None, read=None, store=None):
     current = _stamp(now or datetime.now(timezone.utc))
     if outer_disabled and env.get("RUNTIME_TARGET_ENABLED") != "false":
         raise ValueError("notification_target_binding_conflict")
-    if env.get("RUNTIME_TARGET_ENABLED") == "false":
-        if env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true":
-            return _emit_paused_receipt(env, current=current, store=store)
+    if env.get("RUNTIME_TARGET_ENABLED") == "false" and _paused_receipt_enabled(env):
+        return _emit_paused_receipt(env, current=current, store=store)
+    if outer_disabled:
         return {"status": "target_disabled", "uploaded": False}
     identity, target = target_binding(env)
     window = sgt_business_window(current)

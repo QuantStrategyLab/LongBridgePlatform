@@ -489,7 +489,7 @@ def test_paused_receipt_completed_business_day_matches_sgt_window(stamp, expecte
     assert row["source_run_id"] == f"paused-{expected_day}"
 
 
-def test_explicit_none_in_existing_observation_counts_is_preserved_cleanly():
+def test_explicit_none_in_existing_observation_counts_reconciles_empty_and_rejects_non_empty():
     env = candidate_env()
     store = MemoryStore()
     fact = candidate_event(env)
@@ -498,5 +498,45 @@ def test_explicit_none_in_existing_observation_counts_is_preserved_cleanly():
     version, state = store.read(state_key)
     state["notification_source_runs"][fact["source_run_id"]]["routine_observation_counts"] = None
     assert store.compare_and_set(state_key, version, state)
-    unified.persist_candidate(fact, env=env, store=store, observation_counts={"watch": 1})
-    assert candidate_payload(store)["runs"][0]["routine_observation_counts"] == {"watch": 1}
+    with pytest.raises(ValueError, match="candidate_plugin_observations_conflict"):
+        unified.persist_candidate(fact, env=env, store=store, observation_counts={"watch": 1})
+    unified.persist_candidate(fact, env=env, store=store, observation_counts={})
+    assert candidate_payload(store)["runs"][0]["routine_observation_counts"] == {}
+
+
+def test_paused_receipt_two_store_production_wiring_and_cross_store_interlock(monkeypatch):
+    env = paused_env()
+    stores_by_uri = {}
+
+    def fake_store_factory(uri):
+        return stores_by_uri.setdefault(uri, MemoryStore())
+
+    monkeypatch.setattr(unified, "GCSNotificationStore", fake_store_factory)
+    result = unified.emit_archived(env, now=NOW, read=forbidden, store=None)
+    assert result == {"status": "paused", "uploaded": True, "runs": 0}
+    candidates_store = stores_by_uri[env["DIGEST_CANDIDATES_GCS_URI"]]
+    marker_store = stores_by_uri[env["QSL_NOTIFICATION_MARKER_GCS_URI"]]
+    assert candidates_store is not marker_store
+    assert any(k.startswith("candidate_state/") for k in marker_store.backing)
+    assert not any(k.startswith("candidate_state/") for k in candidates_store.backing)
+    assert any(not k.startswith("candidate_state/") for k in candidates_store.backing)
+
+    # A real run recorded in the marker store must block paused receipt via the two-store path.
+    marker_key = next(k for k in marker_store.backing if k.startswith("candidate_state/"))
+    version, state = marker_store.read(marker_key)
+    state["notification_source_runs"]["real-run-1"] = {"order_count": 0, "fill_count": 0, "as_of": NOW.isoformat()}
+    assert marker_store.compare_and_set(marker_key, version, state)
+    with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=None)
+
+
+def test_matrix_disabled_without_paused_flag_fails_closed():
+    env = candidate_env()
+    env.pop("RUNTIME_TARGET_ENABLED", None)
+    env["DIGEST_MATRIX_TARGET_ID"] = "sg-slot"
+    env["DIGEST_TARGET_BINDINGS_JSON"] = json.dumps([{
+        "DIGEST_TARGET_ID": "sg-slot",
+        "RUNTIME_TARGET_ENABLED": "false",
+    }])
+    with pytest.raises(ValueError, match="notification_target_not_enabled"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=MemoryStore())
