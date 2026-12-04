@@ -35,9 +35,9 @@ jobs:
       contents: read
       id-token: write
     env:
-      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ vars.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
       TARGET: ${{ inputs.target }}
       WARN_DAYS: ${{ inputs.warn_days }}
     steps:
@@ -64,4 +64,6 @@ jobs:
           python scripts/inspect_longport_token_expiry.py \
             --project "$GCP_PROJECT_ID" \
             --target "$TARGET" \
-            --warn-days "$WARN_DAYS" | tee "$GITHUB_STEP_SUMMARY"
+            --warn-days "$WARN_DAYS" \
+            | python -c 'import json, sys; data = json.load(sys.stdin); data.pop("project_id", None); print(json.dumps(data, sort_keys=True))' \
+            | tee "$GITHUB_STEP_SUMMARY"

@@ -423,12 +423,12 @@ def record_daily_account_snapshot(
     sleep: Callable[[float], None] = time.sleep,
     diagnostics: dict[str, Any] | None = None,
 ) -> DailyAccountRecordResult:
-    """Validate, trigger once, select a fresh same-source object, and POST once."""
+    """Validate, observe or trigger once, select a fresh same-source object, and POST at most once."""
 
     if str(env.get("ACCOUNT_HISTORY_RECORDING_ENABLED") or "").strip() != "true":
         return DailyAccountRecordResult("disabled", publish_status="disabled")
     mode = env.get("ACCOUNT_HISTORY_OBSERVATION_MODE") or "scheduler_archive"
-    if mode != "scheduler_archive":
+    if mode not in {"scheduler_archive", "archived_only"}:
         return DailyAccountRecordResult(
             "error",
             "independent_entrypoint_required" if mode == "independent_get" else "observation_mode_invalid",
@@ -437,6 +437,15 @@ def record_daily_account_snapshot(
     if diagnostics is not None:
         diagnostics.clear()
         diagnostics.update(dict.fromkeys(_SNAPSHOT_DIAGNOSTIC_COUNTERS, 0), phase="config")
+    if mode == "archived_only":
+        return _record_archived_only(
+            env,
+            open_store=open_store,
+            http_post=http_post,
+            now_reader=now_reader,
+            monotonic=monotonic,
+            diagnostics=diagnostics,
+        )
     try:
         config = _config(env)
         sync_config = _account_facts_sync_config(env)
@@ -526,6 +535,151 @@ def record_daily_account_snapshot(
         sync_config, body, record, http_post=http_post
     )
     return DailyAccountRecordResult("recorded", "", publish_status, publish_category)
+
+
+def _record_archived_only(
+    env: Mapping[str, str],
+    *,
+    open_store: Callable[[str], Any],
+    http_post: Callable[..., Any],
+    now_reader: Callable[[], datetime],
+    monotonic: Callable[[], float],
+    diagnostics: dict[str, Any] | None,
+) -> DailyAccountRecordResult:
+    """Read an existing archive snapshot; never create a Scheduler session or trigger a probe."""
+    if env.get("RUNTIME_TARGET_ENABLED") != "false":
+        return DailyAccountRecordResult("error", "runtime_target_not_disabled", publish_status="skipped")
+    try:
+        config = _config(env)
+        sync_config = _account_facts_sync_config(env)
+    except _Rejected as rejected:
+        return DailyAccountRecordResult("error", rejected.category, "rejected", rejected.category)
+
+    try:
+        selected = _observe_archived_snapshot_once(
+            open_store,
+            config,
+            now_reader=now_reader,
+            monotonic=monotonic,
+            diagnostics=diagnostics,
+        )
+    except _Rejected as rejected:
+        return DailyAccountRecordResult(
+            "error",
+            rejected.category,
+            publish_status="skipped",
+            publish_category="observation_stale" if rejected.category == "observation_stale" else "",
+        )
+    except Exception:
+        return DailyAccountRecordResult("error", "gcs_read_failed", publish_status="skipped")
+
+    body, record = selected
+    _snapshot_diagnostic(diagnostics, phase="publish_check")
+    try:
+        fresh = _is_fresh(record, _utc_now(now_reader))
+    except _Rejected as rejected:
+        return DailyAccountRecordResult("error", rejected.category, publish_status="skipped")
+    if not fresh:
+        if sync_config is None:
+            return DailyAccountRecordResult(
+                "error",
+                "observation_stale",
+                publish_status="skipped",
+                publish_category="observation_stale",
+            )
+        return DailyAccountRecordResult(
+            "recorded",
+            publish_status="rejected",
+            publish_category="observation_stale",
+        )
+    if sync_config is None:
+        return DailyAccountRecordResult("recorded", publish_status="disabled")
+    _snapshot_diagnostic(diagnostics, phase="publish")
+    publish_status, publish_category = _publish_account_facts(
+        sync_config, body, record, http_post=http_post
+    )
+    return DailyAccountRecordResult("recorded", "", publish_status, publish_category)
+
+
+def _observe_archived_snapshot_once(
+    open_store: Callable[[str], Any],
+    config: _Config,
+    *,
+    now_reader: Callable[[], datetime],
+    monotonic: Callable[[], float],
+    diagnostics: dict[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Read one bounded pass over the freshest existing same-source archive objects."""
+    _snapshot_diagnostic(diagnostics, phase="before_store_open")
+    try:
+        now = _utc_now(now_reader)
+        store = open_store(config.project_id)
+        _snapshot_diagnostic(diagnostics, phase="store_open")
+        client = _storage_client(store)
+        deadline = monotonic() + WAIT_SECONDS
+        dates = {
+            (now - timedelta(days=offset)).date() for offset in range(4)
+        } | {(now - OBSERVATION_WINDOW).date()}
+        candidates = _list_candidates(
+            client,
+            config,
+            dates,
+            deadline=deadline,
+            monotonic=monotonic,
+            diagnostics=diagnostics,
+        )
+        valid: list[tuple[datetime, bytes, dict[str, Any]]] = []
+        stale = False
+        rejection = ""
+        for candidate in candidates:
+            candidate_phase = "read"
+            _snapshot_diagnostic(diagnostics, phase="read", counter="reads")
+            try:
+                payload, raw = _read_candidate(
+                    client, config, candidate, deadline=deadline, monotonic=monotonic
+                )
+                candidate_phase = "validate"
+                _snapshot_diagnostic(diagnostics, phase="validate")
+                record = _validate_history_object(
+                    payload,
+                    config,
+                    candidate,
+                    datetime.min.replace(tzinfo=timezone.utc),
+                    now,
+                    require_fresh=False,
+                )
+            except _Rejected as rejected:
+                _snapshot_diagnostic(
+                    diagnostics,
+                    counter="validation_rejected" if candidate_phase == "validate" else "read_rejected",
+                )
+                _snapshot_diagnostic(
+                    diagnostics,
+                    counter=_SNAPSHOT_REJECTION_COUNTERS.get(rejected.category, "other_rejected"),
+                )
+                if candidate_phase == "read":
+                    raise
+                rejection = rejected.category
+                continue
+            _snapshot_diagnostic(diagnostics, counter="validated")
+            if _is_fresh(record, now):
+                valid.append((datetime.fromisoformat(record["observed_finished_at"]), raw, record))
+            else:
+                stale = True
+        if valid:
+            _finished, raw, record = max(valid, key=lambda entry: entry[0])
+            _snapshot_diagnostic(diagnostics, phase="selected")
+            return raw, record
+        _snapshot_diagnostic(diagnostics, phase="after_observation")
+        if stale:
+            raise _Rejected("observation_stale")
+        if rejection:
+            raise _Rejected(rejection)
+        raise _Rejected("observation_missing")
+    except _Rejected:
+        raise
+    except Exception:
+        raise _Rejected("gcs_read_failed") from None
 
 
 _SCHEDULER_JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,126}[a-z0-9]$")
@@ -1462,6 +1616,8 @@ def _validate_history_object(
     candidate: Mapping[str, Any],
     triggered_at: datetime,
     now: datetime,
+    *,
+    require_fresh: bool = True,
 ) -> dict[str, Any]:
     expected_fields = {
         "schema_version", "snapshot_schema_version", "account_scope", "target_id",
@@ -1497,7 +1653,7 @@ def _validate_history_object(
         or finished > now
         or payload.get("observation_date") != started.date().isoformat()
         or candidate["name"] != expected_name
-        or not _is_fresh(payload, now)
+        or (require_fresh and not _is_fresh(payload, now))
     ):
         raise _Rejected("gcs_object_invalid")
     balances = _money_rows(payload.get("broker_reported_balances"), _BALANCE_FIELDS)
