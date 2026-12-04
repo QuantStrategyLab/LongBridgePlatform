@@ -2535,13 +2535,20 @@ def test_archived_only_fails_closed_on_read_generation_mismatch_and_timeout(monk
     older_t = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
     newer_t = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
     spies_to = _archived_spies([older_t, newer_t])
-    ticks = iter([0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, float(snapshots.WAIT_SECONDS + 10)])
-    last_tick = [0.0]
+    list_calls = {"n": 0}
+    orig_list = spies_to.storage.list_blobs
+
+    def _counting_list(*args, **kwargs):
+        list_calls["n"] += 1
+        return orig_list(*args, **kwargs)
+
+    spies_to.storage.list_blobs = _counting_list
 
     def _monotonic():
-        val = next(ticks, float(snapshots.WAIT_SECONDS + 10))
-        last_tick[0] = val
-        return val
+        # Stay well inside budget during directory listing, then exhaust right at first read.
+        if list_calls["n"] < snapshots.ARCHIVED_LOOKBACK_DAYS:
+            return 1.0
+        return float(snapshots.WAIT_SECONDS + 10)
 
     res_to = snapshots.record_daily_account_snapshot(
         env,
@@ -2554,6 +2561,17 @@ def test_archived_only_fails_closed_on_read_generation_mismatch_and_timeout(monk
     assert res_to.status == "error"
     assert res_to.category == "observation_timeout"
     assert spies_to.posts == []
+
+    # 3. Conversely, once a fresh newer candidate is verified, a read error on an older
+    # archive object must NOT discard the validated fresh snapshot.
+    broken_older = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    broken_older.error = RuntimeError("transient gcs read error on older archive")
+    fresh_newer = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    spies_ok = _archived_spies([broken_older, fresh_newer])
+    res_ok, spies_ok = _record_archived(env, spies_ok)
+    assert res_ok.status == "recorded"
+    assert res_ok.publish_status == "published"
+    assert len(spies_ok.posts) == 1
 
 
 def test_archived_only_rechecks_freshness_even_when_sync_disabled(monkeypatch):
@@ -2568,10 +2586,11 @@ def test_archived_only_rechecks_freshness_even_when_sync_disabled(monkeypatch):
     assert spies.posts == []
 
 
-def test_archived_only_reports_stale_across_weekend_archive(monkeypatch):
+@pytest.mark.parametrize("gap_days", [3, 4])
+def test_archived_only_reports_stale_across_weekend_and_holiday_archive(monkeypatch, gap_days):
     env = _archived_env(monkeypatch)
-    friday_history = _history(T0 - timedelta(days=3), T0 - timedelta(days=3) + timedelta(seconds=1))
-    spies = _archived_spies([_object(friday_history)])
+    prior_history = _history(T0 - timedelta(days=gap_days), T0 - timedelta(days=gap_days) + timedelta(seconds=1))
+    spies = _archived_spies([_object(prior_history)])
 
     result, spies = _record_archived(env, spies)
 

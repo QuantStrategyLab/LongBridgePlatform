@@ -598,6 +598,9 @@ def _record_archived_only(
     return DailyAccountRecordResult("recorded", "", publish_status, publish_category)
 
 
+ARCHIVED_LOOKBACK_DAYS = 5  # Today plus 4 prior calendar days covers 4-day holiday weekends.
+
+
 def _observe_archived_snapshot_once(
     open_store: Callable[[str], Any],
     config: _Config,
@@ -615,7 +618,7 @@ def _observe_archived_snapshot_once(
         client = _storage_client(store)
         deadline = monotonic() + WAIT_SECONDS
         dates = {
-            (now - timedelta(days=offset)).date() for offset in range(4)
+            (now - timedelta(days=offset)).date() for offset in range(ARCHIVED_LOOKBACK_DAYS)
         } | {(now - OBSERVATION_WINDOW).date()}
         candidates = _list_candidates(
             client,
@@ -625,10 +628,19 @@ def _observe_archived_snapshot_once(
             monotonic=monotonic,
             diagnostics=diagnostics,
         )
+        # Iterate newest-first by canonical UTC path ({YYYY-MM-DD}/{HHMMSSffffffZ}.json):
+        # a read failure on a newer candidate fails closed (valid is still empty), while
+        # once the freshest fresh valid candidate is verified we stop instead of letting
+        # a transient error on an older archive discard it.
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda item: str(getattr(item, "name", "") or (item.get("name", "") if isinstance(item, Mapping) else "")),
+            reverse=True,
+        )
         valid: list[tuple[datetime, bytes, dict[str, Any]]] = []
         stale = False
         rejection = ""
-        for candidate in candidates:
+        for candidate in ordered_candidates:
             candidate_phase = "read"
             _snapshot_diagnostic(diagnostics, phase="read", counter="reads")
             try:
@@ -661,6 +673,7 @@ def _observe_archived_snapshot_once(
             _snapshot_diagnostic(diagnostics, counter="validated")
             if _is_fresh(record, now):
                 valid.append((datetime.fromisoformat(record["observed_finished_at"]), raw, record))
+                break
             else:
                 stale = True
         if valid:
