@@ -32,6 +32,7 @@ from longbridge_platform.application.daily_account_history import (  # noqa: E40
     OBSERVATION_WINDOW,
     SNAPSHOT_SCHEMA,
     SOURCE_KIND,
+    VALID_SOURCE_KINDS,
     DailyAccountRecordResult,
     _BALANCE_FIELDS,
     _BINDING_ID,
@@ -287,7 +288,9 @@ def _project_independent_history(
         or payload.get("positions_complete") is not True
         or not isinstance(binding, Mapping)
         or set(binding) != {"kind", "status", "id"}
-        or binding.get("kind") != SOURCE_KIND or binding.get("status") != "bound"
+        or not isinstance(binding.get("kind"), str)
+        or binding.get("kind") not in VALID_SOURCE_KINDS
+        or binding.get("status") != "bound"
         or binding.get("id") != config.source_binding_id
     ):
         raise _Rejected("snapshot_invalid")
@@ -303,7 +306,9 @@ def _project_independent_history(
         record = {
             "schema_version": HISTORY_SCHEMA, "snapshot_schema_version": SNAPSHOT_SCHEMA,
             "account_scope": config.account_scope, "target_id": config.target_id,
-            "source_binding": {"kind": SOURCE_KIND, "status": "bound", "id": config.source_binding_id},
+            "source_binding": {
+                "kind": binding["kind"], "status": "bound", "id": config.source_binding_id,
+            },
             "observed_started_at": payload["observed_started_at"],
             "observed_finished_at": payload["observed_finished_at"],
             "snapshot_atomic": False, "observation_date": started.date().isoformat(),
@@ -1324,7 +1329,8 @@ def inspect_archived_account_snapshot(
             and name_parts[0] == config.target_id
             and name_parts[1] == config.source_binding_id
             and isinstance(binding, Mapping)
-            and binding.get("kind") == SOURCE_KIND
+            and isinstance(binding.get("kind"), str)
+            and binding.get("kind") in VALID_SOURCE_KINDS
             and binding.get("status") == "bound"
             and binding.get("id") == config.source_binding_id
         )
@@ -1473,7 +1479,8 @@ def _validate_history_object(
         or payload.get("target_id") != config.target_id
         or payload.get("snapshot_atomic") is not False
         or not isinstance(binding, Mapping)
-        or binding.get("kind") != SOURCE_KIND
+        or not isinstance(binding.get("kind"), str)
+        or binding.get("kind") not in VALID_SOURCE_KINDS
         or binding.get("status") != "bound"
         or binding.get("id") != config.source_binding_id
     ):
