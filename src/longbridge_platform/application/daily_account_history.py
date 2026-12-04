@@ -16,11 +16,12 @@ from longbridge_platform.application.account_financing import (
     FinancingPayloadError,
     validate_financing_payload,
 )
-from longbridge_platform.application.account_snapshot import project_broker_cost_price
 
 HISTORY_SCHEMA = "longbridge_account_snapshot_history.v1"
 SNAPSHOT_SCHEMA = "longbridge_account_snapshot.v1"
 SOURCE_KIND = "deployment_scope_token_version"
+STABLE_SOURCE_KIND = "deployment_scope_stable"
+VALID_SOURCE_KINDS = frozenset({SOURCE_KIND, STABLE_SOURCE_KIND})
 OBSERVATION_WINDOW = timedelta(minutes=15)
 
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
@@ -158,6 +159,7 @@ def _independent_position_rows(value: object) -> list[dict[str, Any]]:
     """Retain optional native configured cost separately from accounting average cost."""
     if not isinstance(value, list) or len(value) > 64:
         raise _Rejected("snapshot_invalid")
+    project_broker_cost_price = None
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in value:
@@ -193,6 +195,12 @@ def _independent_position_rows(value: object) -> list[dict[str, Any]]:
             }
         )
         if "broker_cost_price" in item or "broker_cost_method" in item:
+            if project_broker_cost_price is None:
+                from longbridge_platform.application.account_snapshot import (
+                    project_broker_cost_price as _project_broker_cost_price,
+                )
+                project_broker_cost_price = _project_broker_cost_price
+
             cost = item.get("broker_cost_price")
             if (
                 not isinstance(cost, str)
@@ -232,9 +240,11 @@ def _producer_history_object(
     financing: Any = None,
     positions: Any = None,
 ) -> tuple[str, str]:
+    kind = source_binding.get("kind") if isinstance(source_binding, Mapping) else None
     if (
         not isinstance(source_binding, Mapping)
-        or source_binding.get("kind") != SOURCE_KIND
+        or not isinstance(kind, str)
+        or kind not in VALID_SOURCE_KINDS
         or source_binding.get("status") != "bound"
         or not isinstance(source_binding.get("id"), str)
         or not _BINDING_ID.fullmatch(source_binding["id"])
@@ -255,7 +265,7 @@ def _producer_history_object(
         "snapshot_schema_version": SNAPSHOT_SCHEMA,
         "account_scope": config.account_scope,
         "target_id": config.target_id,
-        "source_binding": {"kind": SOURCE_KIND, "status": "bound", "id": source_binding["id"]},
+        "source_binding": {"kind": kind, "status": "bound", "id": source_binding["id"]},
         "observed_started_at": started.isoformat(),
         "observed_finished_at": finished.isoformat(),
         "snapshot_atomic": False,
