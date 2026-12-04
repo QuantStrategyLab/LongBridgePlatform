@@ -159,6 +159,7 @@ def _independent_position_rows(value: object) -> list[dict[str, Any]]:
     """Retain optional native configured cost separately from accounting average cost."""
     if not isinstance(value, list) or len(value) > 64:
         raise _Rejected("snapshot_invalid")
+    project_broker_cost_price = None
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in value:
@@ -194,7 +195,11 @@ def _independent_position_rows(value: object) -> list[dict[str, Any]]:
             }
         )
         if "broker_cost_price" in item or "broker_cost_method" in item:
-            from longbridge_platform.application.account_snapshot import project_broker_cost_price
+            if project_broker_cost_price is None:
+                from longbridge_platform.application.account_snapshot import (
+                    project_broker_cost_price as _project_broker_cost_price,
+                )
+                project_broker_cost_price = _project_broker_cost_price
 
             cost = item.get("broker_cost_price")
             if (

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC_ROOT = _REPO_ROOT / "src"
 if str(_SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(_SRC_ROOT))
+    sys.path.append(str(_SRC_ROOT))
 
 from longbridge_platform.application.daily_account_history import (  # noqa: E402
     VALID_SOURCE_KINDS,
@@ -119,6 +119,8 @@ def validate_bytes(raw, blob, day, cfg, now=None):
             raise ValueError
         payload = json.loads(raw)
         source = payload["source_binding"]
+        if not isinstance(source, dict):
+            raise ValueError
         kind = source.get("kind")
         started = datetime.fromisoformat(payload["observed_started_at"].replace("Z", "+00:00"))
         finished = datetime.fromisoformat(payload["observed_finished_at"].replace("Z", "+00:00"))

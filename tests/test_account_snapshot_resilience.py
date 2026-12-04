@@ -344,12 +344,26 @@ def test_archive_publish_validation_rejects_unknown_and_unhashable_kinds(kind):
         archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW)
 
 
+def test_archive_publish_validation_rejects_non_mapping_source_binding():
+    cfg = archive.configuration(ARCHIVE_ENV, ARCHIVE_NOW)
+    payload = _history_payload(
+        history.SOURCE_KIND, started=T0 + timedelta(seconds=1), finished=T0 + timedelta(seconds=2),
+    )
+    for bad_binding in (["list"], "string", 123, None):
+        bad_payload = dict(payload, source_binding=bad_binding)
+        blob, raw = _archive_blob(bad_payload)
+        with pytest.raises(archive.ArchiveError, match="archive_object_invalid"):
+            archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW)
+
+
 def test_archive_publish_script_starts_standalone_without_optional_packages():
     import subprocess
     import sys
 
+    # -I (isolated) + -S (no site-packages) ensures zero venv/third-party packages
+    # are importable, proving standalone startup relies only on stdlib + repo src/.
     proc = subprocess.run(
-        [sys.executable, "-IB", "scripts/publish_archived_account_history.py"],
+        [sys.executable, "-ISB", "scripts/publish_archived_account_history.py"],
         cwd=ROOT,
         env={},
         capture_output=True,
