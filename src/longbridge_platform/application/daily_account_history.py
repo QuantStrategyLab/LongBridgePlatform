@@ -21,6 +21,8 @@ from longbridge_platform.application.account_snapshot import project_broker_cost
 HISTORY_SCHEMA = "longbridge_account_snapshot_history.v1"
 SNAPSHOT_SCHEMA = "longbridge_account_snapshot.v1"
 SOURCE_KIND = "deployment_scope_token_version"
+STABLE_SOURCE_KIND = "deployment_scope_stable"
+VALID_SOURCE_KINDS = frozenset({SOURCE_KIND, STABLE_SOURCE_KIND})
 OBSERVATION_WINDOW = timedelta(minutes=15)
 
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$")
@@ -234,7 +236,7 @@ def _producer_history_object(
 ) -> tuple[str, str]:
     if (
         not isinstance(source_binding, Mapping)
-        or source_binding.get("kind") != SOURCE_KIND
+        or source_binding.get("kind") not in VALID_SOURCE_KINDS
         or source_binding.get("status") != "bound"
         or not isinstance(source_binding.get("id"), str)
         or not _BINDING_ID.fullmatch(source_binding["id"])
@@ -255,7 +257,11 @@ def _producer_history_object(
         "snapshot_schema_version": SNAPSHOT_SCHEMA,
         "account_scope": config.account_scope,
         "target_id": config.target_id,
-        "source_binding": {"kind": SOURCE_KIND, "status": "bound", "id": source_binding["id"]},
+        "source_binding": {
+            "kind": source_binding["kind"],
+            "status": "bound",
+            "id": source_binding["id"],
+        },
         "observed_started_at": started.isoformat(),
         "observed_finished_at": finished.isoformat(),
         "snapshot_atomic": False,

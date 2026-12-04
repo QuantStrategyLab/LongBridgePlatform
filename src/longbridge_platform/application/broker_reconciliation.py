@@ -30,6 +30,10 @@ ENABLED_ENV_NAME = "LONGBRIDGE_BROKER_RECONCILIATION_ENABLED"
 ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_ENABLED"
 ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING"
 ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND = "deployment_scope_token_version"
+ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND = "deployment_scope_stable"
+ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS = frozenset(
+    {ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND, ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND}
+)
 EXPECTED_DIGESTS_ENV_NAME = "LONGBRIDGE_RECONCILIATION_EXPECTED_DIGESTS_JSON"
 SUPPORTED_ACCOUNT_SCOPES = frozenset({"PAPER", "HK", "SG"})
 _EXPECTED_DIGEST_KEYS = (
@@ -120,8 +124,13 @@ def build_account_snapshot_source_binding(
     service_name = _text(service)
     revision_name = _text(revision)
     scope = _text(account_scope).upper()
+    kind = (
+        ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+        if stable_binding
+        else ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+    )
     if not version or not project or not service_name or not revision_name or not scope:
-        return _unavailable_account_snapshot_source_binding()
+        return _unavailable_account_snapshot_source_binding(kind=kind)
     payload = {
         "account_scope": scope,
         "project_id": project,
@@ -137,15 +146,17 @@ def build_account_snapshot_source_binding(
         json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("utf-8")
     ).hexdigest()
     return {
-        "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+        "kind": kind,
         "status": "bound",
         "id": digest,
     }
 
 
-def _unavailable_account_snapshot_source_binding() -> dict[str, object]:
+def _unavailable_account_snapshot_source_binding(
+    *, kind: str = ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+) -> dict[str, object]:
     return {
-        "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+        "kind": kind,
         "status": "unavailable",
         "id": None,
     }
@@ -154,15 +165,17 @@ def _unavailable_account_snapshot_source_binding() -> dict[str, object]:
 def _public_account_snapshot_source_binding(value: object) -> dict[str, object]:
     if not isinstance(value, Mapping):
         return _unavailable_account_snapshot_source_binding()
+    kind = value.get("kind")
     binding_id = value.get("id")
     if (
-        value.get("kind") == ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+        isinstance(kind, str)
+        and kind in ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS
         and value.get("status") == "bound"
         and isinstance(binding_id, str)
         and _SHA256_PATTERN.fullmatch(binding_id)
     ):
         return {
-            "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+            "kind": kind,
             "status": "bound",
             "id": binding_id,
         }
@@ -732,35 +745,36 @@ def run_read_only_broker_reconciliation(
         return {"status": "blocked", "reason": "broker_reconciliation_collection_failed"}, 503
 
 
+_HTTP_AUTH_CODE_PATTERN = re.compile(r"\b(?:401|403)\b")
+
+
 def _classify_account_snapshot_failure(exc: Exception) -> str:
     """Map one failure to a closed, redacted category for operator logs."""
 
     if isinstance(exc, LongBridgeReconciliationReadError):
         return "snapshot_data_invalid"
     message = str(exc).lower()
-    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
-        marker in message for marker in ("timeout", "timed out", "connection")
-    ):
-        return "broker_upstream_timeout"
     if any(
         marker in message
         for marker in ("token expired", "expired token", "access token", "401001", "invalid token")
     ):
         return "broker_token_expired"
-    if any(
+    if _HTTP_AUTH_CODE_PATTERN.search(message) or any(
         marker in message
         for marker in (
             "unauthorized",
             "permission denied",
             "forbidden",
-            "401",
-            "403",
             "app key",
             "signature",
             "auth",
         )
     ):
         return "broker_auth_rejected"
+    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+        marker in message for marker in ("timeout", "timed out", "connection")
+    ):
+        return "broker_upstream_timeout"
     return "collection_error"
 
 
@@ -924,7 +938,8 @@ def run_read_only_account_snapshot(
         return payload, 200
     except Exception as exc:
         LOGGER.warning(
-            "account_snapshot_blocked category=%s exception_type=%s",
+            "account_snapshot_blocked scope=%s category=%s exception_type=%s",
+            scope,
             _classify_account_snapshot_failure(exc),
             type(exc).__name__,
         )
@@ -934,6 +949,8 @@ def run_read_only_account_snapshot(
 __all__ = [
     "ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME",
     "ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME",
+    "ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND",
+    "ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS",
     "ENABLED_ENV_NAME",
     "EXPECTED_DIGESTS_ENV_NAME",
     "LongBridgeReconciliationCandidate",

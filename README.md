@@ -57,6 +57,12 @@ separate reconciliation endpoint. The endpoint grants no recovery,
 live-trading, order, token-refresh, notification, or reporting authority.
 Access retains the service's existing Cloud Run IAM and internal ingress
 protection; deploying and enabling this endpoint is a separate operational step.
+Set `LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING=true` to emit a static
+`deployment_scope_stable` binding ID hashed from immutable deployment and
+account identity (`project_id`, `service`, `account_scope`, optional `region`)
+instead of the default `deployment_scope_token_version` hash (which changes on
+every Cloud Run revision or token-version rotation); enabling this flag changes
+the binding ID and requires updating downstream expected-binding pins once.
 
 ## Runtime notification policy
 

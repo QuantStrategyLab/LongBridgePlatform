@@ -7,10 +7,11 @@ import json
 import logging
 
 from longbridge_platform.application import broker_reconciliation as reconciliation
-from longbridge_platform.application import runtime_composer as runtime_composer_module
+from longbridge_platform.application import daily_account_history as history
 from longbridge_platform.application.runtime_composer import LongBridgeRuntimeComposer
 from longbridge_platform.application.broker_reconciliation import (
     ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME,
+    ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
     LongBridgeReconciliationReadError,
 )
 
@@ -103,7 +104,7 @@ def test_stable_binding_ignores_revision_and_version_name_changes():
     common = _binding_payload()
     bound = reconciliation.build_account_snapshot_source_binding(**common, stable_binding=True)
 
-    assert bound["kind"] == "deployment_scope_token_version"
+    assert bound["kind"] == ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
     assert bound["status"] == "bound"
     assert isinstance(bound["id"], str)
     assert len(bound["id"]) == 64
@@ -116,6 +117,7 @@ def test_stable_binding_ignores_revision_and_version_name_changes():
             reconciliation.build_account_snapshot_source_binding(**changed, stable_binding=True)
             == bound
         )
+    assert bound["kind"] in history.VALID_SOURCE_KINDS
 
 
 def test_stable_binding_changes_with_deployment_identity_or_region():
@@ -148,7 +150,7 @@ def test_stable_binding_fails_closed_without_revision_or_version_name():
         assert reconciliation.build_account_snapshot_source_binding(
             **payload, stable_binding=True
         ) == {
-            "kind": "deployment_scope_token_version",
+            "kind": ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
             "status": "unavailable",
             "id": None,
         }
@@ -249,12 +251,12 @@ def test_snapshot_failure_categories_are_redacted_and_closed(caplog):
             "RuntimeError",
         ),
         (
-            RuntimeError(f"unauthorized app key signature {SECRET_MARKER}"),
+            RuntimeError(f"connection refused: unauthorized app key {SECRET_MARKER}"),
             "broker_auth_rejected",
             "RuntimeError",
         ),
         (
-            RuntimeError(f"unexpected failure {SECRET_MARKER}"),
+            RuntimeError(f"unexpected failure id=94012 {SECRET_MARKER}"),
             "collection_error",
             "RuntimeError",
         ),
@@ -278,9 +280,9 @@ def test_snapshot_failure_categories_are_redacted_and_closed(caplog):
         assert len(records) == 1
         record = records[0]
         assert record.getMessage() == (
-            f"account_snapshot_blocked category={category} exception_type={exception_type}"
+            f"account_snapshot_blocked scope=HK category={category} exception_type={exception_type}"
         )
-        assert record.args == (category, exception_type)
+        assert record.args == ("HK", category, exception_type)
         for rendered in (
             json.dumps(payload),
             record.getMessage(),
@@ -309,7 +311,7 @@ def test_snapshot_connection_error_is_classified_as_upstream_timeout(caplog):
     records = _log_records(caplog)
     assert len(records) == 1
     assert records[0].getMessage() == (
-        "account_snapshot_blocked category=broker_upstream_timeout "
+        "account_snapshot_blocked scope=PAPER category=broker_upstream_timeout "
         "exception_type=ConnectionError"
     )
     assert SECRET_MARKER not in caplog.text
