@@ -57,6 +57,19 @@ separate reconciliation endpoint. The endpoint grants no recovery,
 live-trading, order, token-refresh, notification, or reporting authority.
 Access retains the service's existing Cloud Run IAM and internal ingress
 protection; deploying and enabling this endpoint is a separate operational step.
+Set `LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING=true` to emit a
+`deployment_scope_stable` binding hashed only from immutable `project_id`,
+`service`, `account_scope`, and optional `region`. Revision rolls and Secret
+`:latest` rotations then keep the same binding ID; an empty revision or token
+version is accepted in this mode, while a missing immutable field fails closed
+to `unavailable`. The default (unset, malformed, or anything other than
+`true`, case-insensitive after trimming whitespace) keeps `deployment_scope_token_version` and its existing rotation
+behavior; switching modes changes the binding ID and requires updating
+downstream binding pins once. When collection fails, the endpoint still returns
+the redacted `account_snapshot_collection_failed` 503, and logs only `scope`, a
+closed category (`snapshot_data_invalid`, `broker_token_expired`,
+`broker_auth_rejected`, `broker_upstream_timeout`, `collection_error`), and the
+exception type name.
 
 ## Runtime notification policy
 
@@ -86,6 +99,23 @@ persistence failures have their existing issue notifications. Explicit
 `validation_only` callers already request a silent cycle sink, and V7 validation
 also mutes issue notifications. These isolated validation paths keep their existing behavior;
 attention classification here is not proof that those sinks deliver errors.
+
+When a runtime target is intentionally paused (`RUNTIME_TARGET_ENABLED=false`),
+`emit_archived` returns `status="target_disabled"` without reading reports or uploading
+by default. Setting `LONGBRIDGE_EMIT_PAUSED_RECEIPT=true` opts into writing a single
+explicit paused candidate row (`schema_version="qsl.digest_candidates.v1"`,
+`actually_ran=false`, `execution_status="not_run"`, `reason_code="paused"`,
+`order_count=null`, `fill_count=null`, `cycle_count=0`, `field_status` marking orders
+and fills `"unknown"`) for the previous SGT window date and returning `status="paused"`
+with zero broker or archive-report reads. It fails closed if `RUNTIME_TARGET_ENABLED` is
+not `"false"`, if candidate or marker store prefixes are missing, or if candidate state
+already records real runs (`notification_paused_contradicts_runs`); conversely,
+`persist_candidate` refuses to record runs on top of a paused receipt for the same window
+(`candidate_non_execution_conflict`). Residual limitation: because the paused path
+deliberately performs zero `EXECUTION_REPORT_GCS_URI` archive reads, it cannot detect an
+out-of-band execution report whose candidate-state write previously failed; only enable
+`LONGBRIDGE_EMIT_PAUSED_RECEIPT=true` on targets whose scheduler and runtime execution
+are confirmed disabled.
 
 ## Direct vs snapshot-backed profiles
 
