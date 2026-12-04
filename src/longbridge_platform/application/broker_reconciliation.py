@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 from decimal import Decimal, InvalidOperation
 import re
@@ -27,6 +28,7 @@ from longbridge_platform.application.account_financing import project_native_fin
 
 ENABLED_ENV_NAME = "LONGBRIDGE_BROKER_RECONCILIATION_ENABLED"
 ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_ENABLED"
+ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING"
 ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND = "deployment_scope_token_version"
 EXPECTED_DIGESTS_ENV_NAME = "LONGBRIDGE_RECONCILIATION_EXPECTED_DIGESTS_JSON"
 SUPPORTED_ACCOUNT_SCOPES = frozenset({"PAPER", "HK", "SG"})
@@ -68,6 +70,8 @@ _WORKING_ORDER_STATUSES = frozenset(
 )
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+LOGGER = logging.getLogger(__name__)
+
 
 class LongBridgeReconciliationReadError(RuntimeError):
     """A required read-only LongBridge surface was unavailable or incomplete."""
@@ -88,6 +92,17 @@ def account_snapshot_enabled(env_reader: Callable[[str, str], str | None]) -> bo
     )
 
 
+def account_snapshot_stable_binding_enabled(
+    env_reader: Callable[[str, str], str | None],
+) -> bool:
+    """Require an explicit exact boolean; missing or malformed values stay off."""
+
+    return (
+        str(env_reader(ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME, "") or "").strip().lower()
+        == "true"
+    )
+
+
 def build_account_snapshot_source_binding(
     *,
     version_name: str | None,
@@ -96,6 +111,7 @@ def build_account_snapshot_source_binding(
     revision: str | None,
     account_scope: str,
     region: str | None = None,
+    stable_binding: bool = False,
 ) -> dict[str, object]:
     """Hash one deployment, scope, and token version. Missing parts stay unbound."""
 
@@ -109,10 +125,11 @@ def build_account_snapshot_source_binding(
     payload = {
         "account_scope": scope,
         "project_id": project,
-        "revision": revision_name,
         "service": service_name,
-        "version_name": version,
     }
+    if not stable_binding:
+        payload["revision"] = revision_name
+        payload["version_name"] = version
     region_name = _text(region)
     if region_name:
         payload["region"] = region_name
@@ -715,6 +732,38 @@ def run_read_only_broker_reconciliation(
         return {"status": "blocked", "reason": "broker_reconciliation_collection_failed"}, 503
 
 
+def _classify_account_snapshot_failure(exc: Exception) -> str:
+    """Map one failure to a closed, redacted category for operator logs."""
+
+    if isinstance(exc, LongBridgeReconciliationReadError):
+        return "snapshot_data_invalid"
+    message = str(exc).lower()
+    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+        marker in message for marker in ("timeout", "timed out", "connection")
+    ):
+        return "broker_upstream_timeout"
+    if any(
+        marker in message
+        for marker in ("token expired", "expired token", "access token", "401001", "invalid token")
+    ):
+        return "broker_token_expired"
+    if any(
+        marker in message
+        for marker in (
+            "unauthorized",
+            "permission denied",
+            "forbidden",
+            "401",
+            "403",
+            "app key",
+            "signature",
+            "auth",
+        )
+    ):
+        return "broker_auth_rejected"
+    return "collection_error"
+
+
 def run_read_only_account_snapshot(
     *,
     enabled: bool,
@@ -873,12 +922,18 @@ def run_read_only_account_snapshot(
         if observations.financing:
             payload["financing"] = list(observations.financing)
         return payload, 200
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "account_snapshot_blocked category=%s exception_type=%s",
+            _classify_account_snapshot_failure(exc),
+            type(exc).__name__,
+        )
         return {"status": "blocked", "reason": "account_snapshot_collection_failed"}, 503
 
 
 __all__ = [
     "ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME",
+    "ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME",
     "ENABLED_ENV_NAME",
     "EXPECTED_DIGESTS_ENV_NAME",
     "LongBridgeReconciliationCandidate",
@@ -886,6 +941,7 @@ __all__ = [
     "LongBridgeReconciliationReadError",
     "ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND",
     "account_snapshot_enabled",
+    "account_snapshot_stable_binding_enabled",
     "build_account_snapshot_source_binding",
     "build_reconciliation_candidate",
     "collect_read_only_reconciliation_observations",
