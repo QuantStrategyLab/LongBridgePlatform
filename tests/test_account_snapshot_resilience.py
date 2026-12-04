@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from longbridge_platform.application import daily_account_history as history  # noqa: E402
+from longbridge_platform.application import broker_reconciliation as reconciliation  # noqa: E402
+from longbridge_platform.application.broker_reconciliation import (  # noqa: E402
+    ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME,
+    ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
+    LongBridgeReconciliationReadError,
+)
+from longbridge_platform.application.runtime_composer import (  # noqa: E402
+    LongBridgeRuntimeComposer,
+)
 from scripts import publish_archived_account_history as archive  # noqa: E402
 from scripts import record_daily_account_snapshot as recorder  # noqa: E402
 
@@ -400,3 +410,480 @@ def test_archive_publish_script_starts_standalone_without_optional_packages():
         "status": "stopped",
         "reason": "archive_config_invalid",
     }
+
+
+# --- Stable producer binding and redacted 503 classification -----------------
+
+SECRET_CANARY = "SENSITIVE-TOKEN-XYZ999"
+ACCOUNT_CANARY = "SYNTHETIC-ACCOUNT-CANARY"
+FAILURE_CATEGORIES = frozenset(
+    {
+        "snapshot_data_invalid",
+        "broker_token_expired",
+        "broker_auth_rejected",
+        "broker_upstream_timeout",
+        "collection_error",
+    }
+)
+
+
+def _env_reader(env):
+    return lambda name, default="": env.get(name, default)
+
+
+def _binding_payload(**overrides):
+    payload = {
+        "version_name": "projects/example-project/secrets/synthetic-token/versions/3",
+        "project_id": "example-project",
+        "service": "example-lb-service",
+        "revision": "example-lb-service-00001",
+        "account_scope": "HK",
+        "region": "asia-east1",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _stable_binding(**overrides):
+    return reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(**overrides),
+        stable_binding=True,
+    )
+
+
+def test_stable_binding_env_name_is_the_documented_flag():
+    assert ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME == (
+        "LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING"
+    )
+    assert ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND == "deployment_scope_stable"
+    assert reconciliation.ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS == frozenset(
+        {"deployment_scope_token_version", "deployment_scope_stable"}
+    )
+    assert history.STABLE_SOURCE_KIND == ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+
+
+def test_stable_binding_symbols_are_exported():
+    for name in (
+        "ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME",
+        "ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND",
+        "ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS",
+        "account_snapshot_stable_binding_enabled",
+    ):
+        assert name in reconciliation.__all__
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("TRUE", True),
+        (" true ", True),
+        ("\tTrUe\n", True),
+        ("", False),
+        ("1", False),
+        ("yes", False),
+        ("false", False),
+        ("truex", False),
+    ],
+)
+def test_stable_binding_flag_requires_an_explicit_true(value, expected):
+    assert (
+        reconciliation.account_snapshot_stable_binding_enabled(
+            _env_reader({ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME: value})
+        )
+        is expected
+    )
+
+
+def test_stable_binding_flag_is_off_when_the_variable_is_missing():
+    assert reconciliation.account_snapshot_stable_binding_enabled(_env_reader({})) is False
+
+
+def test_default_binding_rotates_with_revision_and_token_version():
+    default = reconciliation.build_account_snapshot_source_binding(**_binding_payload())
+    explicit_legacy = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(), stable_binding=False
+    )
+    revision_roll = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(revision="example-lb-service-00002")
+    )
+    version_roll = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(
+            version_name="projects/example-project/secrets/synthetic-token/versions/4"
+        )
+    )
+
+    assert default == explicit_legacy
+    assert default["kind"] == "deployment_scope_token_version"
+    assert default["status"] == "bound"
+    assert len(default["id"]) == 64
+    assert len({default["id"], revision_roll["id"], version_roll["id"]}) == 3
+
+
+def test_stable_binding_ignores_revision_and_token_version_rotations():
+    bound = _stable_binding()
+
+    assert bound["kind"] == ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+    assert bound["status"] == "bound"
+    assert isinstance(bound["id"], str)
+    assert len(bound["id"]) == 64
+
+    for changed in (
+        _binding_payload(revision="example-lb-service-00002"),
+        _binding_payload(revision=None),
+        _binding_payload(revision=" "),
+        _binding_payload(
+            version_name="projects/example-project/secrets/synthetic-token/versions/4"
+        ),
+        _binding_payload(version_name=None),
+        _binding_payload(version_name=""),
+    ):
+        assert (
+            reconciliation.build_account_snapshot_source_binding(
+                **changed, stable_binding=True
+            )
+            == bound
+        )
+
+
+def test_stable_binding_changes_with_immutable_identity_or_region():
+    bound = _stable_binding()
+    changed = (
+        _binding_payload(project_id="example-project-2"),
+        _binding_payload(service="example-lb-service-b"),
+        _binding_payload(account_scope="SG"),
+        _binding_payload(region="asia-southeast1"),
+        _binding_payload(region=""),
+        _binding_payload(region=None),
+    )
+    changed_ids = [
+        reconciliation.build_account_snapshot_source_binding(
+            **payload, stable_binding=True
+        )["id"]
+        for payload in changed
+    ]
+
+    assert bound["id"] not in changed_ids
+    assert changed_ids[4] == changed_ids[5]
+    assert len(set(changed_ids[:4])) == 4
+
+
+def test_stable_binding_trims_the_same_fields_as_the_default_mode():
+    bound = _stable_binding()
+    assert (
+        _stable_binding(
+            project_id=" example-project ",
+            service=" example-lb-service ",
+            account_scope=" hk ",
+            region=" asia-east1 ",
+        )
+        == bound
+    )
+
+
+@pytest.mark.parametrize("field", ["project_id", "service", "account_scope"])
+@pytest.mark.parametrize("missing", [None, "", "   "])
+def test_stable_binding_fails_closed_without_each_immutable_field(field, missing):
+    payload = _binding_payload(**{field: missing})
+    assert reconciliation.build_account_snapshot_source_binding(
+        **payload, stable_binding=True
+    ) == {
+        "kind": ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
+        "status": "unavailable",
+        "id": None,
+    }
+    assert reconciliation._public_account_snapshot_source_binding(
+        reconciliation.build_account_snapshot_source_binding(
+            **payload, stable_binding=True
+        )
+    ) == {
+        "kind": ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
+        "status": "unavailable",
+        "id": None,
+    }
+
+
+@pytest.mark.parametrize("value", ["", "1", "yes", "false", " truex "])
+def test_non_true_values_keep_stable_binding_off(value):
+    env = {ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME: value}
+    enabled = reconciliation.account_snapshot_stable_binding_enabled(_env_reader(env))
+    assert enabled is False
+
+    first = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(), stable_binding=enabled
+    )
+    rolled = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(revision="example-lb-service-00002"), stable_binding=enabled
+    )
+    assert first["kind"] == "deployment_scope_token_version"
+    assert first["id"] != rolled["id"]
+
+
+def test_public_source_binding_preserves_both_valid_kinds():
+    for kind in reconciliation.ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS:
+        value = {"kind": kind, "status": "bound", "id": "b" * 64}
+        assert reconciliation._public_account_snapshot_source_binding(value) == value
+
+
+def test_public_source_binding_fails_closed_without_losing_a_valid_kind():
+    for kind in reconciliation.ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS:
+        malformed = {"kind": kind, "status": "bound", "id": "not-a-sha256"}
+        assert reconciliation._public_account_snapshot_source_binding(malformed) == {
+            "kind": kind,
+            "status": "unavailable",
+            "id": None,
+        }
+    legacy_unavailable = {
+        "kind": "deployment_scope_token_version",
+        "status": "unavailable",
+        "id": None,
+    }
+    for invalid in (None, "string", [], {"kind": "unknown", "status": "bound", "id": "b" * 64}):
+        assert reconciliation._public_account_snapshot_source_binding(invalid) == (
+            legacy_unavailable
+        )
+
+
+class _SnapshotBootstrap:
+    def __init__(self, version_name):
+        self.version_name = version_name
+
+    def build_account_snapshot_contexts(self, *, fetch_token_with_metadata_fn):
+        return "quote", "trade", self.version_name
+
+
+class _SnapshotComposerStub:
+    project_id = "example-project"
+    account_region = "HK"
+    fetch_token_with_metadata_fn = staticmethod(lambda *_args, **_kwargs: None)
+
+    def __init__(self, env, version_name):
+        self.env_reader = _env_reader(env)
+        self._bootstrap = _SnapshotBootstrap(version_name)
+
+    def _build_order_free_bootstrap(self):
+        return self._bootstrap
+
+
+def _composer_binding(env, *, revision, version_name):
+    composer = _SnapshotComposerStub(
+        {
+            "K_SERVICE": "example-lb-service",
+            "K_REVISION": revision,
+            "CLOUD_RUN_REGION": "asia-east1",
+            **env,
+        },
+        version_name,
+    )
+    return LongBridgeRuntimeComposer.build_account_snapshot_broker_contexts(composer)[2]
+
+
+def test_composer_forwards_the_stable_binding_flag():
+    version_three = "projects/example-project/secrets/synthetic-token/versions/3"
+    version_four = "projects/example-project/secrets/synthetic-token/versions/4"
+    stable_env = {ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME: " TrUe "}
+
+    stable_a = _composer_binding(
+        stable_env, revision="example-lb-service-00001", version_name=version_three
+    )
+    stable_b = _composer_binding(
+        stable_env, revision="example-lb-service-00002", version_name=version_four
+    )
+    assert stable_a == stable_b
+    assert stable_a["kind"] == ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+    assert stable_a["status"] == "bound"
+
+    unset_a = _composer_binding(
+        {}, revision="example-lb-service-00001", version_name=version_three
+    )
+    unset_b = _composer_binding(
+        {}, revision="example-lb-service-00002", version_name=version_four
+    )
+    assert unset_a["kind"] == "deployment_scope_token_version"
+    assert unset_a["id"] != unset_b["id"]
+
+    false_a = _composer_binding(
+        {ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME: "false"},
+        revision="example-lb-service-00001",
+        version_name=version_three,
+    )
+    false_b = _composer_binding(
+        {ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME: "false"},
+        revision="example-lb-service-00002",
+        version_name=version_four,
+    )
+    assert false_a["kind"] == "deployment_scope_token_version"
+    assert false_a["id"] != false_b["id"]
+    assert stable_a["id"] != unset_a["id"]
+
+
+def _raise(exc):
+    def _builder():
+        raise exc
+
+    return _builder
+
+
+def _snapshot_failure_records(caplog):
+    return [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("account_snapshot_blocked")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("exc", "category", "exception_type"),
+    [
+        (
+            LongBridgeReconciliationReadError(
+                f"{SECRET_CANARY} invalid snapshot data account={ACCOUNT_CANARY}"
+            ),
+            "snapshot_data_invalid",
+            "LongBridgeReconciliationReadError",
+        ),
+        (
+            RuntimeError(
+                f"access token expired for account {ACCOUNT_CANARY} {SECRET_CANARY}"
+            ),
+            "broker_token_expired",
+            "RuntimeError",
+        ),
+        (
+            RuntimeError(
+                f"401 unauthorized app key {SECRET_CANARY} account={ACCOUNT_CANARY}"
+            ),
+            "broker_auth_rejected",
+            "RuntimeError",
+        ),
+        (
+            TimeoutError(
+                f"upstream timed out {SECRET_CANARY} account={ACCOUNT_CANARY}"
+            ),
+            "broker_upstream_timeout",
+            "TimeoutError",
+        ),
+        (
+            RuntimeError(
+                f"unexpected collection failure {SECRET_CANARY} account={ACCOUNT_CANARY}"
+            ),
+            "collection_error",
+            "RuntimeError",
+        ),
+    ],
+)
+def test_snapshot_503_failure_categories_are_closed_and_redacted(
+    exc, category, exception_type, caplog
+):
+    caplog.set_level(logging.WARNING, logger=reconciliation.__name__)
+    payload, status = reconciliation.run_read_only_account_snapshot(
+        enabled=True,
+        account_scope="HK",
+        build_read_only_contexts=_raise(exc),
+        collect_evidence=lambda *_args, **_kwargs: None,
+    )
+
+    assert status == 503
+    assert payload == {
+        "status": "blocked",
+        "reason": "account_snapshot_collection_failed",
+    }
+    records = _snapshot_failure_records(caplog)
+    assert len(records) == 1
+    record = records[0]
+    assert record.getMessage() == (
+        f"account_snapshot_blocked scope=HK category={category} "
+        f"exception_type={exception_type}"
+    )
+    assert record.args == ("HK", category, exception_type)
+    assert category in FAILURE_CATEGORIES
+    assert record.exc_info is None
+    for rendered in (
+        json.dumps(payload),
+        record.getMessage(),
+        repr(record.args),
+        caplog.text,
+    ):
+        assert SECRET_CANARY not in rendered
+        assert ACCOUNT_CANARY not in rendered
+
+
+def test_snapshot_connection_error_is_classified_as_upstream_timeout(caplog):
+    caplog.set_level(logging.WARNING, logger=reconciliation.__name__)
+    payload, status = reconciliation.run_read_only_account_snapshot(
+        enabled=True,
+        account_scope="PAPER",
+        build_read_only_contexts=_raise(
+            ConnectionError(f"connection reset {SECRET_CANARY}")
+        ),
+        collect_evidence=lambda *_args, **_kwargs: None,
+    )
+
+    assert status == 503
+    assert payload == {
+        "status": "blocked",
+        "reason": "account_snapshot_collection_failed",
+    }
+    records = _snapshot_failure_records(caplog)
+    assert len(records) == 1
+    assert records[0].getMessage() == (
+        "account_snapshot_blocked scope=PAPER category=broker_upstream_timeout "
+        "exception_type=ConnectionError"
+    )
+    assert SECRET_CANARY not in caplog.text
+    assert SECRET_CANARY not in repr(records[0].args)
+
+
+@pytest.mark.parametrize(
+    ("exc", "category"),
+    [
+        (LongBridgeReconciliationReadError("bad data"), "snapshot_data_invalid"),
+        (ValueError("bad data"), "snapshot_data_invalid"),
+        (RuntimeError("token is expired"), "broker_token_expired"),
+        (RuntimeError("401003 access token expired"), "broker_token_expired"),
+        (RuntimeError("401004 token invalid"), "broker_auth_rejected"),
+        (RuntimeError("403205 ip is not allowed"), "broker_auth_rejected"),
+        (RuntimeError("403 forbidden"), "broker_auth_rejected"),
+        (PermissionError("denied"), "broker_auth_rejected"),
+        (ConnectionError("connection refused"), "broker_upstream_timeout"),
+        (RuntimeError("403 secretmanager.versions.access denied"), "collection_error"),
+        (RuntimeError("unexpected"), "collection_error"),
+    ],
+)
+def test_failure_classifier_only_returns_closed_categories(exc, category):
+    assert reconciliation._classify_account_snapshot_failure(exc) == category
+    assert category in FAILURE_CATEGORIES
+
+
+def test_wrapped_broker_read_timeout_and_google_secret_permission_denied_classify_accurately(caplog):
+    class FakeGooglePermissionDenied(Exception):
+        __module__ = "google.api_core.exceptions"
+
+    assert (
+        reconciliation._classify_account_snapshot_failure(
+            FakeGooglePermissionDenied(f"403 Permission denied {SECRET_CANARY}")
+        )
+        == "collection_error"
+    )
+
+    class _FailingTradeContext:
+        def account_balance(self):
+            raise TimeoutError(f"upstream timed out {SECRET_CANARY}")
+
+    caplog.set_level(logging.WARNING, logger=reconciliation.__name__)
+    payload, status = reconciliation.run_read_only_account_snapshot(
+        enabled=True,
+        account_scope="SG",
+        build_read_only_contexts=lambda: (
+            object(),
+            _FailingTradeContext(),
+            {"kind": "deployment_scope_stable", "status": "bound", "id": "a" * 64},
+        ),
+        collect_evidence=reconciliation.collect_read_only_reconciliation_observations,
+    )
+    assert status == 503
+    assert payload == {"status": "blocked", "reason": "account_snapshot_collection_failed"}
+    records = _snapshot_failure_records(caplog)
+    assert len(records) == 1
+    assert "category=broker_upstream_timeout" in records[0].getMessage()
+    assert SECRET_CANARY not in caplog.text
