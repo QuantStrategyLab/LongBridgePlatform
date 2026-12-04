@@ -65,9 +65,9 @@ def routing_env(env=None):
             "QSL_DIGEST_ROUTINE_ORDERS": "false"}
 
 
-def target_binding(env=None, *, report=None):
+def target_binding(env=None, *, report=None, allow_disabled=False):
     env = os.environ if env is None else env
-    if env.get("RUNTIME_TARGET_ENABLED") != "true":
+    if not allow_disabled and env.get("RUNTIME_TARGET_ENABLED") != "true":
         raise ValueError("notification_target_not_enabled")
     target = json.loads(env.get("RUNTIME_TARGET_JSON") or "{}")
     if not isinstance(target, dict) or any(key not in target for key in _TARGET_KEYS):
@@ -80,7 +80,7 @@ def target_binding(env=None, *, report=None):
             or any(not isinstance(value, str) or not value.strip() for value in target["account_selector"])
             or any(not isinstance(target[key], str) or not target[key].strip() for key in _TARGET_KEYS[:-1] if key != "account_selector")):
         raise ValueError("notification_target_binding_missing")
-    if target.get("runtime_target_enabled") is False:
+    if not allow_disabled and target.get("runtime_target_enabled") is False:
         raise ValueError("notification_target_not_enabled")
     if report is not None:
         source = report.get("runtime_target")
@@ -206,15 +206,25 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         old_source = sources.get(run_id, {})
         if observation_counts is None and _REPORT.get() is not None:
             observation_counts = (_REPORT.get().get("summary") or {}).get("routine_observation_counts")
+        old_observations = old_source.get("routine_observation_counts")
         if observation_counts is not None:
             allowed = {"watch", "opportunity_watch", "panic_reversal", "taco_rebound"}
             if not isinstance(observation_counts, Mapping) or any(k not in allowed or type(v) is not int or v < 0 for k, v in observation_counts.items()):
                 raise ValueError("candidate_plugin_observations_invalid")
-            if "routine_observation_counts" in old_source and old_source["routine_observation_counts"] != observation_counts:
+            # An explicit empty map and an omitted/null map both mean "no
+            # routine signals observed". Only non-empty observations are facts
+            # that must agree; never invent an empty key when neither side
+            # supplied one.
+            if old_observations not in (None, {}):
+                if old_observations != observation_counts:
+                    raise ValueError("candidate_plugin_observations_conflict")
+            elif old_observations == {} and observation_counts:
                 raise ValueError("candidate_plugin_observations_conflict")
             source["routine_observation_counts"] = dict(observation_counts)
-        elif "routine_observation_counts" in old_source:
-            source["routine_observation_counts"] = old_source["routine_observation_counts"]
+        elif old_observations not in (None, {}):
+            source["routine_observation_counts"] = old_observations
+        elif old_observations == {}:
+            source["routine_observation_counts"] = {}
         if old_source.get("not_run"):
             raise ValueError("candidate_non_execution_conflict")
         for name in ("order_count", "fill_count", "preview_count"):
@@ -694,6 +704,58 @@ def publish_attention(decision, *, recover, telegram_sender=None):
         return {"sent": 0, "skipped": 0, "failed": 1}
 
 
+def _completed_sgt_business_day(current):
+    """Return the completed SGT business day matching emit_archived's window."""
+    from datetime import timedelta
+    from .digest_snapshot.unified_contract import sgt_business_window
+    window = sgt_business_window(current)
+    return (window.start - timedelta(days=1)).date().isoformat()
+
+
+def _emit_paused_receipt(env, *, current, store=None):
+    """Write one explicit paused candidate without reading reports or brokers."""
+    from .unified_store import validate_prefix
+    if env.get("RUNTIME_TARGET_ENABLED") != "false":
+        raise ValueError("notification_target_binding_conflict")
+    identity, _ = target_binding(env, allow_disabled=True)
+    validate_prefix(env.get("DIGEST_CANDIDATES_GCS_URI", ""))
+    validate_prefix(env.get("QSL_NOTIFICATION_MARKER_GCS_URI", ""))
+    day = _completed_sgt_business_day(current)
+    slot = str(env.get("DIGEST_STORE_TARGET") or "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", slot):
+        raise ValueError("candidate_store_identity_missing")
+    injected_store = store
+    store = store or GCSNotificationStore(env.get("DIGEST_CANDIDATES_GCS_URI", ""))
+    state_store = injected_store or GCSNotificationStore(env.get("QSL_NOTIFICATION_MARKER_GCS_URI", ""))
+    key = f"{identity['platform_id']}/{day}/{slot}"
+    version, previous = state_store.read(f"candidate_state/{key}")
+    if not previous and store.read(key)[1] is not None:
+        raise ValueError("notification_candidate_history_unknown")
+    if previous:
+        if previous.get("notification_scope_key") != _hash(identity):
+            raise ValueError("notification_candidate_scope_conflict")
+        if previous.get("notification_source_runs"):
+            raise ValueError("notification_paused_contradicts_runs")
+    preserved_events = dict(previous.get("notification_events") or {}) if previous else {}
+    preserved_conflicts = list(previous.get("notification_conflicts") or []) if previous else []
+    row = {
+        **identity, "source_run_id": f"paused-{day}", "business_day": day,
+        "actually_ran": False, "as_of": current.isoformat(), "status": "ok",
+        "execution_status": "not_run", "reason_code": "paused",
+        "order_count": None, "fill_count": None, "cycle_count": 0,
+        "field_status": {"order_count": "unknown", "fill_count": "unknown", "cycle_count": "known"},
+        "notification_events": [], "evidence_provenance": "candidates",
+        "persistence_status": "persisted", "delivery_status": "pending_central",
+    }
+    payload = {"schema_version": "qsl.digest_candidates.v1", "notification_scope_key": _hash(identity),
+               "notification_events": preserved_events, "notification_source_runs": {},
+               "notification_conflicts": preserved_conflicts, "runs": [row]}
+    if payload != previous and not state_store.compare_and_set(f"candidate_state/{key}", version, payload):
+        raise CandidatePersistenceError("notification_candidate_concurrent_update")
+    _export_projection(store, state_store, key, payload)
+    return {"status": "paused", "uploaded": True, "runs": 0}
+
+
 def emit_archived(env, *, now=None, read=None, store=None):
     """Catch up the completed window from existing reports, including PAPER.
 
@@ -703,7 +765,9 @@ def emit_archived(env, *, now=None, read=None, store=None):
     from .digest_snapshot.digest_archive import _read
     from .digest_snapshot.unified_contract import sgt_business_window
     from datetime import timedelta
-    if env.get("RUNTIME_TARGET_ENABLED") == "false":
+    disabled = env.get("RUNTIME_TARGET_ENABLED") == "false"
+    paused_receipt = disabled and env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true"
+    if disabled and not paused_receipt:
         return {"status": "target_disabled", "uploaded": False}
     values = env.get("DIGEST_TARGET_BINDINGS_JSON", "").strip()
     if values:
@@ -714,8 +778,14 @@ def emit_archived(env, *, now=None, read=None, store=None):
         if len(selected) != 1:
             raise ValueError("notification_matrix_binding_unknown")
         env = {**env, **selected[0], "DIGEST_TARGET_BINDINGS_JSON": ""}
-    identity, target = target_binding(env)
     current = _stamp(now or datetime.now(timezone.utc))
+    if disabled:
+        if env.get("RUNTIME_TARGET_ENABLED") != "false":
+            raise ValueError("notification_target_binding_conflict")
+        if env.get("LONGBRIDGE_EMIT_PAUSED_RECEIPT", "").strip().lower() == "true":
+            return _emit_paused_receipt(env, current=current, store=store)
+        return {"status": "target_disabled", "uploaded": False}
+    identity, target = target_binding(env)
     window = sgt_business_window(current)
     start, end = window.start - timedelta(days=1), window.start
     prefix = str(env.get("EXECUTION_REPORT_GCS_URI") or "").rstrip("/")
