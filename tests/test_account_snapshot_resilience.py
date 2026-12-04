@@ -356,6 +356,32 @@ def test_archive_publish_validation_rejects_non_mapping_source_binding():
             archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW)
 
 
+def test_history_readers_still_reject_mismatched_binding_id_across_kinds(monkeypatch):
+    """Readers accept both valid kinds ONLY for the explicitly pinned binding ID.
+
+    When transitioning from legacy to stable binding, the expected binding ID
+    is updated together with the producer flag; a record carrying a different
+    64-hex binding ID stays fail-closed (source_binding_mismatch) even when its
+    kind is in VALID_SOURCE_KINDS.
+    """
+    other_id = "f" * 64
+    assert other_id != BINDING
+    wrong_id_record = _history_payload(
+        history.STABLE_SOURCE_KIND,
+        started=T0 + timedelta(seconds=1),
+        finished=T0 + timedelta(seconds=2),
+    )
+    wrong_id_record["source_binding"]["id"] = other_id
+    wrong_blob = _Blob(wrong_id_record, generation=9)
+    wrong_blob.name = (
+        f"account_snapshots/{wrong_id_record['target_id']}/{other_id}/"
+        f"2026-09-28/{recorder._filename_for(T0 + timedelta(seconds=2))}"
+    )
+    inspection = _inspect([wrong_blob], monkeypatch)
+    assert inspection["source_binding_matches"] is False
+    assert inspection["observations"][0]["reason"] == "source_binding_mismatch"
+
+
 def test_archive_publish_script_starts_standalone_without_optional_packages():
     import subprocess
     import sys
