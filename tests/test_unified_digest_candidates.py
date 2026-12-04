@@ -542,6 +542,35 @@ def test_matrix_disabled_without_paused_flag_fails_closed():
         unified.emit_archived(env, now=NOW, read=forbidden, store=MemoryStore())
 
 
+def test_matrix_binding_initiated_pause_and_json_enablement_conflict():
+    # Outer env has RUNTIME_TARGET_ENABLED unset/true; the selected matrix binding
+    # disables the target and enables the opt-in paused receipt.
+    base = paused_env()
+    base.pop("RUNTIME_TARGET_ENABLED", None)
+    base.pop("LONGBRIDGE_EMIT_PAUSED_RECEIPT", None)
+    base["DIGEST_MATRIX_TARGET_ID"] = "sg-slot"
+    base["DIGEST_TARGET_BINDINGS_JSON"] = json.dumps([{
+        "DIGEST_TARGET_ID": "sg-slot",
+        "RUNTIME_TARGET_ENABLED": "false",
+        "LONGBRIDGE_EMIT_PAUSED_RECEIPT": "true",
+    }])
+    store = MemoryStore()
+    result = unified.emit_archived(base, now=NOW, read=forbidden, store=store)
+    assert result == {"status": "paused", "uploaded": True, "runs": 0}
+    row = candidate_payload(store)["runs"][0]
+    assert row["reason_code"] == "paused"
+    assert row["actually_ran"] is False
+    assert row["business_day"] == "2026-10-15"
+
+    # If the matrix binding disables the target while RUNTIME_TARGET_JSON says enabled, fail closed.
+    conflict_env = dict(base)
+    target_json = json.loads(conflict_env["RUNTIME_TARGET_JSON"])
+    target_json["runtime_target_enabled"] = True
+    conflict_env["RUNTIME_TARGET_JSON"] = json.dumps(target_json)
+    with pytest.raises(ValueError, match="notification_target_binding_conflict"):
+        unified.emit_archived(conflict_env, now=NOW, read=forbidden, store=MemoryStore())
+
+
 def test_paused_receipt_rejects_corrupt_state_schema_slot_and_json_enablement_conflict():
     env = paused_env()
     identity, _ = unified.target_binding(env, allow_disabled=True)
