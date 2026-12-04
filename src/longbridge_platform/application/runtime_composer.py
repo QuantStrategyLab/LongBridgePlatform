@@ -6,7 +6,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from longbridge_platform.application.broker_reconciliation import build_account_snapshot_source_binding
+from longbridge_platform.application.broker_reconciliation import (
+    account_snapshot_stable_binding_enabled,
+    build_account_snapshot_source_binding,
+)
 from longbridge_platform.application.runtime_bootstrap_adapters import build_runtime_bootstrap
 from longbridge_platform.application.account_identity import observe_longbridge_account_identity
 from longbridge_platform.application.runtime_dependencies import LongBridgeRebalanceConfig, LongBridgeRebalanceRuntime
@@ -336,6 +339,7 @@ class LongBridgeRuntimeComposer:
             revision=self.env_reader("K_REVISION", ""),
             account_scope=self.account_region,
             region=_trusted_cloud_run_region(self.env_reader),
+            stable_binding=account_snapshot_stable_binding_enabled(self.env_reader),
         )
 
     def build_rebalance_config(
