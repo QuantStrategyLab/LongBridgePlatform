@@ -1,6 +1,9 @@
+import copy
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
 import pytest
+from longbridge_platform.notifications import unified
 from longbridge_platform.notifications.digest_snapshot.digest_candidates import cycle_evidence, project_reports
 
 TARGET = dict(platform_id="synthetic", strategy_profile="core", service_name="test-service",
@@ -124,3 +127,249 @@ def test_completed_order_count_is_not_used_as_execution_fill_count():
     fills = [{"execution_id": f"synthetic-fill-{i}"} for i in range(3)]
     row = project([report(orders=[{"status": "filled", "fills": fills}])])[0]
     assert row["order_count"] == 1 and row["fill_count"] == 3
+
+
+class MemoryStore:
+    def __init__(self):
+        self.backing = {}
+
+    def read(self, key):
+        return copy.deepcopy(self.backing.get(key, (None, None)))
+
+    def compare_and_set(self, key, version, value):
+        if self.read(key)[0] != version:
+            return False
+        self.backing[key] = (str(int(version or 0) + 1), copy.deepcopy(value))
+        return True
+
+
+def candidate_env():
+    return {
+        "RUNTIME_TARGET_ENABLED": "true",
+        "RUNTIME_TARGET_JSON": json.dumps(TARGET),
+        "DIGEST_TARGET_ID": "synthetic-target",
+        "DIGEST_OPAQUE_ACCOUNT_UID": "synthetic-uid",
+        "DIGEST_STORE_TARGET": "synthetic-slot",
+    }
+
+
+def candidate_event(env):
+    return unified.make_event(
+        "routine_cycle", env=env, run_id="synthetic-run",
+        occurred_at="2026-10-16T01:00:00Z", order_count=0, fill_count=0,
+    ).to_candidate()
+
+
+def candidate_payload(store):
+    return next(value for key, (_, value) in store.backing.items()
+                if not key.startswith("candidate_state/"))
+
+
+@pytest.mark.parametrize("old_counts,new_counts,expected", [
+    ({}, None, {}),
+    (None, {}, {}),
+    (None, None, "missing"),
+    ({}, {}, {}),
+])
+def test_empty_observation_counts_reconcile_symmetrically(old_counts, new_counts, expected):
+    env = candidate_env()
+    store = MemoryStore()
+    fact = candidate_event(env)
+    unified.persist_candidate(fact, env=env, store=store, observation_counts=old_counts)
+    unified.persist_candidate(fact, env=env, store=store, observation_counts=new_counts)
+    row = candidate_payload(store)["runs"][0]
+    if expected == "missing":
+        assert "routine_observation_counts" not in row
+    else:
+        assert row["routine_observation_counts"] == expected
+
+
+@pytest.mark.parametrize("old_counts,new_counts", [
+    ({"watch": 1}, {"watch": 2}),
+    ({}, {"watch": 1}),
+    ({"watch": 1}, {}),
+])
+def test_nonempty_observation_counts_still_conflict(old_counts, new_counts):
+    env = candidate_env()
+    store = MemoryStore()
+    fact = candidate_event(env)
+    unified.persist_candidate(fact, env=env, store=store, observation_counts=old_counts)
+    before = deepcopy(store.backing)
+    with pytest.raises(ValueError, match="candidate_plugin_observations_conflict"):
+        unified.persist_candidate(fact, env=env, store=store, observation_counts=new_counts)
+    assert store.backing == before
+
+
+@pytest.mark.parametrize("bad", [
+    {"unknown": 1}, {"watch": True}, {"watch": -1}, {"watch": "1"}, [], True, -1, 1.5, "1",
+])
+def test_invalid_observation_counts_fail_closed(bad):
+    env = candidate_env()
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="candidate_plugin_observations_invalid"):
+        unified.persist_candidate(candidate_event(env), env=env, store=store, observation_counts=bad)
+    assert store.backing == {}
+
+
+def paused_env(**overrides):
+    env = {
+        "RUNTIME_TARGET_ENABLED": "false",
+        "LONGBRIDGE_EMIT_PAUSED_RECEIPT": "true",
+        "RUNTIME_TARGET_JSON": json.dumps(TARGET),
+        "DIGEST_TARGET_ID": "synthetic-target",
+        "DIGEST_OPAQUE_ACCOUNT_UID": "synthetic-uid",
+        "DIGEST_STORE_TARGET": "synthetic-slot",
+        "DIGEST_CANDIDATES_GCS_URI": "gs://example-candidates/notification",
+        "QSL_NOTIFICATION_MARKER_GCS_URI": "gs://example-markers/notification",
+    }
+    env.update(overrides)
+    return env
+
+
+def forbidden(*args, **kwargs):
+    raise AssertionError("paused receipt must not read reports or brokers")
+
+
+@pytest.mark.parametrize("flag", [None, "", "false", "1", "yes", "paused"])
+def test_paused_receipt_is_opt_in_and_default_is_unchanged(flag):
+    env = paused_env()
+    env.pop("LONGBRIDGE_EMIT_PAUSED_RECEIPT", None)
+    if flag is not None:
+        env["LONGBRIDGE_EMIT_PAUSED_RECEIPT"] = flag
+    assert unified.emit_archived(env, now=NOW, read=forbidden, store=forbidden) == {
+        "status": "target_disabled", "uploaded": False,
+    }
+
+
+def test_disabled_target_emits_clean_paused_candidate_without_io(monkeypatch):
+    monkeypatch.setattr(unified, "GCSNotificationStore", lambda *args, **kwargs: pytest.fail(
+        "paused receipt must not construct a cloud store when one is injected"))
+    env = paused_env()
+    store = MemoryStore()
+    result = unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    assert result == {"status": "paused", "uploaded": True, "runs": 0}
+    payload = candidate_payload(store)
+    assert payload["schema_version"] == "qsl.digest_candidates.v1"
+    assert "notification_events" not in payload and "notification_source_runs" not in payload
+    assert len(payload["runs"]) == 1
+    row = payload["runs"][0]
+    assert (row["platform_id"], row["strategy_profile"], row["opaque_account_uid"], row["target_id"]) == (
+        "synthetic", "core", "synthetic-uid", "synthetic-target")
+    assert row["business_day"] == "2026-10-15"
+    assert row["source_run_id"] == "paused-2026-10-15"
+    assert row["actually_ran"] is False
+    assert row["status"] == "ok"
+    assert row["reason_code"] == "paused"
+    assert row["execution_status"] == "not_run"
+    assert row["as_of"] == NOW.isoformat()
+    assert row["order_count"] is None and row["fill_count"] is None
+    assert row["cycle_count"] == 0
+    assert row["field_status"] == {"order_count": "unknown", "fill_count": "unknown", "cycle_count": "known"}
+
+
+def test_paused_receipt_accepts_trimmed_case_insensitive_true():
+    store = MemoryStore()
+    unified.emit_archived(paused_env(LONGBRIDGE_EMIT_PAUSED_RECEIPT=" TRUE "),
+        now=NOW, read=forbidden, store=store)
+    assert candidate_payload(store)["runs"][0]["reason_code"] == "paused"
+
+
+def test_paused_receipt_is_deterministic_and_idempotent():
+    env = paused_env()
+    store = MemoryStore()
+    first = unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    before = deepcopy(store.backing)
+    second = unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    assert first == second == {"status": "paused", "uploaded": True, "runs": 0}
+    assert store.backing == before
+    assert candidate_payload(store)["runs"][0]["source_run_id"] == "paused-2026-10-15"
+
+
+def test_paused_receipt_preserves_existing_events_and_rejects_binding_conflict():
+    env = paused_env()
+    store = MemoryStore()
+    identity, _ = unified.target_binding(env, allow_disabled=True)
+    key = f"{identity['platform_id']}/2026-10-15/synthetic-slot"
+    existing_event = {"event_id": "evt-1", "kind": "notice"}
+    assert store.compare_and_set(
+        f"candidate_state/{key}",
+        None,
+        {
+            "schema_version": "qsl.digest_candidates.v1",
+            "notification_scope_key": unified._hash(identity),
+            "notification_events": {"evt-1": existing_event},
+            "notification_source_runs": {},
+            "notification_conflicts": [],
+            "runs": [],
+        },
+    )
+    unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    _, state = store.read(f"candidate_state/{key}")
+    assert state["notification_events"] == {"evt-1": existing_event}
+
+    conflicting = paused_env(
+        DIGEST_MATRIX_TARGET_ID="synthetic-target",
+        DIGEST_TARGET_BINDINGS_JSON=json.dumps([{
+            "DIGEST_TARGET_ID": "synthetic-target",
+            "RUNTIME_TARGET_ENABLED": "true",
+            "DIGEST_STORE_TARGET": "synthetic-slot",
+            "DIGEST_OPAQUE_ACCOUNT_UID": "synthetic-uid",
+        }]),
+    )
+    with pytest.raises(ValueError, match="notification_target_binding_conflict"):
+        unified.emit_archived(conflicting, now=NOW, read=forbidden, store=MemoryStore())
+
+
+def test_paused_receipt_resolves_digest_target_bindings():
+    env = paused_env(
+        DIGEST_MATRIX_TARGET_ID="synthetic-target",
+        DIGEST_TARGET_BINDINGS_JSON=json.dumps([{
+            "DIGEST_TARGET_ID": "synthetic-target",
+            "RUNTIME_TARGET_ENABLED": "false",
+            "DIGEST_STORE_TARGET": "binding-slot",
+            "DIGEST_OPAQUE_ACCOUNT_UID": "binding-uid",
+            "DIGEST_CANDIDATES_GCS_URI": "gs://example-candidates/binding",
+        }]),
+    )
+    store = MemoryStore()
+    unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    row = candidate_payload(store)["runs"][0]
+    assert row["target_id"] == "synthetic-target"
+    assert row["opaque_account_uid"] == "binding-uid"
+    assert "binding-slot" in next(key for key in store.backing if not key.startswith("candidate_state/"))
+
+
+def test_paused_receipt_fails_closed_without_candidate_store():
+    env = paused_env()
+    env.pop("DIGEST_CANDIDATES_GCS_URI")
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="notification_store_configuration_missing"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=store)
+    assert store.backing == {}
+
+
+def test_active_target_binding_still_rejects_disabled_targets():
+    env = paused_env()
+    with pytest.raises(ValueError, match="notification_target_not_enabled"):
+        unified.target_binding(env)
+    identity, target = unified.target_binding(env, allow_disabled=True)
+    assert identity == {
+        "platform_id": "synthetic", "strategy_profile": "core",
+        "target_id": "synthetic-target", "opaque_account_uid": "synthetic-uid",
+    }
+    assert target["account_scope"] == "test-scope"
+
+    disabled_json = {**TARGET, "runtime_target_enabled": False}
+    env = paused_env(RUNTIME_TARGET_ENABLED="true", RUNTIME_TARGET_JSON=json.dumps(disabled_json))
+    with pytest.raises(ValueError, match="notification_target_not_enabled"):
+        unified.target_binding(env)
+    assert unified.target_binding(env, allow_disabled=True)[1]["runtime_target_enabled"] is False
+
+
+def test_paused_receipt_requires_disabled_target():
+    env = paused_env(RUNTIME_TARGET_ENABLED="true",
+                     EXECUTION_REPORT_GCS_URI="gs://example-reports/archive")
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="candidate_source_absent"):
+        unified.emit_archived(env, now=NOW, read=lambda args: [], store=store)
+    assert store.backing == {}
