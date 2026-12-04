@@ -2465,7 +2465,8 @@ def test_token_expiry_workflow_reads_cloud_identity_from_secrets_only():
     assert "vars.GCP_" not in workflow
     assert "contents: read" in workflow and "id-token: write" in workflow
     assert "set -x" not in workflow
-    assert 'data.pop("project_id", None)' in workflow
+    assert 'if k != "project_id"' in workflow
+    assert 'obj.replace(project_id, "<redacted-project>")' in workflow
     for line in workflow.splitlines():
         if "GITHUB_STEP_SUMMARY" in line:
             assert "GCP_" not in line and "secrets." not in line
@@ -2576,3 +2577,35 @@ def test_archived_only_reports_stale_across_weekend_archive(monkeypatch):
     assert result.status == "error"
     assert result.category == "observation_stale"
     assert spies.posts == []
+
+
+def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code():
+    workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "inspect-longport-token-expiry.yml"
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in workflow_text
+    assert 'tmp_out="$(mktemp)"' in workflow_text
+    assert 'if k != "project_id"' in workflow_text
+    assert 'obj.replace(project_id, "<redacted-project>")' in workflow_text
+
+    # Execute the exact embedded scrub logic against nested project_id keys and string occurrences.
+    marker_start = workflow_text.index("          def scrub(obj):")
+    marker_end = workflow_text.index('          print(json.dumps(scrub(data), sort_keys=True))')
+    snippet = "\n".join(line[10:] for line in workflow_text[marker_start:marker_end].splitlines())
+    namespace: dict[str, object] = {"project_id": "example-gcp-proj"}
+    exec(snippet, namespace)
+    scrub = namespace["scrub"]
+    sample = {
+        "project_id": "example-gcp-proj",
+        "results": [
+            {
+                "secret_name": "longport-token-sg",
+                "project_id": "example-gcp-proj",
+                "detail": "projects/example-gcp-proj/secrets/longport-token-sg/versions/latest",
+            }
+        ],
+    }
+    cleaned = scrub(sample)
+    dumped = json.dumps(cleaned, sort_keys=True)
+    assert "project_id" not in dumped
+    assert "example-gcp-proj" not in dumped
+    assert "<redacted-project>" in dumped

@@ -61,9 +61,24 @@ jobs:
       - name: Inspect token expiry (names + days only)
         run: |
           set -euo pipefail
+          tmp_out="$(mktemp)"
+          trap 'rm -f "$tmp_out"' EXIT
           python scripts/inspect_longport_token_expiry.py \
             --project "$GCP_PROJECT_ID" \
             --target "$TARGET" \
-            --warn-days "$WARN_DAYS" \
-            | python -c 'import json, sys; data = json.load(sys.stdin); data.pop("project_id", None); print(json.dumps(data, sort_keys=True))' \
-            | tee "$GITHUB_STEP_SUMMARY"
+            --warn-days "$WARN_DAYS" > "$tmp_out"
+          python - "$tmp_out" <<'PY' | tee "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          raw = open(sys.argv[1], encoding="utf-8").read()
+          data = json.loads(raw)
+          project_id = os.environ.get("GCP_PROJECT_ID", "")
+          def scrub(obj):
+              if isinstance(obj, dict):
+                  return {k: scrub(v) for k, v in obj.items() if k != "project_id"}
+              if isinstance(obj, list):
+                  return [scrub(v) for v in obj]
+              if isinstance(obj, str) and project_id:
+                  return obj.replace(project_id, "<redacted-project>")
+              return obj
+          print(json.dumps(scrub(data), sort_keys=True))
+          PY
