@@ -9,8 +9,19 @@ import hashlib
 import json
 import os
 import re
+import sys
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_ROOT = _REPO_ROOT / "src"
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+
+from longbridge_platform.application.daily_account_history import (  # noqa: E402
+    VALID_SOURCE_KINDS,
+)
 
 MAX_BYTES = 65536
 MAX_OBJECTS = 4096
@@ -108,12 +119,14 @@ def validate_bytes(raw, blob, day, cfg, now=None):
             raise ValueError
         payload = json.loads(raw)
         source = payload["source_binding"]
+        kind = source.get("kind")
         started = datetime.fromisoformat(payload["observed_started_at"].replace("Z", "+00:00"))
         finished = datetime.fromisoformat(payload["observed_finished_at"].replace("Z", "+00:00"))
         if (payload["schema_version"] != "longbridge_account_snapshot_history.v1"
                 or payload["snapshot_schema_version"] != "longbridge_account_snapshot.v1"
                 or payload["target_id"] != cfg["target"] or payload["account_scope"] != cfg["scope"]
-                or source["kind"] != "deployment_scope_token_version" or source["status"] != "bound"
+                or not isinstance(kind, str) or kind not in VALID_SOURCE_KINDS
+                or source["status"] != "bound"
                 or not HASH.fullmatch(source["id"])
                 or hashlib.sha256(source["id"].encode()).hexdigest() != cfg["digest"]
                 or payload["observation_date"] != day or payload["snapshot_atomic"] is not False
