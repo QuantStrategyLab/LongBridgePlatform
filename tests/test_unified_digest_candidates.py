@@ -377,20 +377,26 @@ def test_paused_receipt_requires_disabled_target():
         unified._emit_paused_receipt(env, current=NOW, store=store)
 
 
-def test_paused_receipt_fails_closed_when_real_runs_exist_in_state():
+@pytest.mark.parametrize("occurred_at", [
+    "2026-10-15T14:00:00Z",  # 22:00 SGT (pre-midnight US open inside 2026-10-15 SGT window)
+    "2026-10-15T20:00:00Z",  # 04:00 SGT Oct 16 (post-midnight US close still inside 2026-10-15 SGT window)
+])
+def test_paused_receipt_fails_closed_when_real_runs_exist_in_state(occurred_at):
     store = MemoryStore()
     run_env = {
         **candidate_env(),
         "DIGEST_CANDIDATES_GCS_URI": "gs://example-candidates/notification",
         "QSL_NOTIFICATION_MARKER_GCS_URI": "gs://example-markers/notification",
     }
-    # Persist a genuine run on 2026-10-15 (the completed SGT business day for NOW=2026-10-16T02:00Z).
+    # Persist a genuine run inside the 2026-10-15 SGT window ([2026-10-15 06:00+08, 2026-10-16 06:00+08)).
     event = unified.make_event(
         "routine_cycle", env=run_env, run_id="synthetic-run",
-        occurred_at="2026-10-15T14:00:00Z", order_count=0, fill_count=0,
+        occurred_at=occurred_at, order_count=0, fill_count=0,
     ).to_candidate()
+    assert event["business_day"] == "2026-10-15"
     unified.persist_candidate(event, env=run_env, store=store)
     state_key = next(k for k in store.backing if k.startswith("candidate_state/"))
+    assert "/2026-10-15/" in state_key
     assert store.backing[state_key][1]["notification_source_runs"], "persist_candidate must populate notification_source_runs"
     before = deepcopy(store.backing)
     with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
@@ -398,7 +404,11 @@ def test_paused_receipt_fails_closed_when_real_runs_exist_in_state():
     assert store.backing == before
 
 
-def test_real_run_fails_closed_when_paused_receipt_already_exists():
+@pytest.mark.parametrize("occurred_at", [
+    "2026-10-15T14:00:00Z",
+    "2026-10-15T20:00:00Z",
+])
+def test_real_run_fails_closed_when_paused_receipt_already_exists(occurred_at):
     store = MemoryStore()
     unified.emit_archived(paused_env(), now=NOW, read=forbidden, store=store)
     before = deepcopy(store.backing)
@@ -409,8 +419,9 @@ def test_real_run_fails_closed_when_paused_receipt_already_exists():
     }
     event = unified.make_event(
         "routine_cycle", env=run_env, run_id="synthetic-run",
-        occurred_at="2026-10-15T14:00:00Z", order_count=0, fill_count=0,
+        occurred_at=occurred_at, order_count=0, fill_count=0,
     ).to_candidate()
+    assert event["business_day"] == "2026-10-15"
     with pytest.raises(ValueError, match="candidate_non_execution_conflict"):
         unified.persist_candidate(event, env=run_env, store=store)
     assert store.backing == before
