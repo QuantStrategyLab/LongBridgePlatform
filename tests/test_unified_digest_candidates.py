@@ -521,11 +521,29 @@ def test_paused_receipt_two_store_production_wiring_and_cross_store_interlock(mo
     assert not any(k.startswith("candidate_state/") for k in candidates_store.backing)
     assert any(not k.startswith("candidate_state/") for k in candidates_store.backing)
 
-    # A real run recorded in the marker store must block paused receipt via the two-store path.
-    marker_key = next(k for k in marker_store.backing if k.startswith("candidate_state/"))
-    version, state = marker_store.read(marker_key)
-    state["notification_source_runs"]["real-run-1"] = {"order_count": 0, "fill_count": 0, "as_of": NOW.isoformat()}
-    assert marker_store.compare_and_set(marker_key, version, state)
+    # End-to-end two-store interlock (both directions) using real persist_candidate(..., store=None)
+    # on the same business_day ("2026-10-15") as NOW.
+    def same_day_event(target_env):
+        return unified.make_event(
+            "routine_cycle", env=target_env, run_id="synthetic-run",
+            occurred_at="2026-10-15T15:00:00Z", order_count=0, fill_count=0,
+        ).to_candidate()
+
+    # Direction 1: paused receipt already persisted via two-store wiring must reject a real run.
+    cand_env_1 = candidate_env()
+    cand_env_1["DIGEST_CANDIDATES_GCS_URI"] = env["DIGEST_CANDIDATES_GCS_URI"]
+    cand_env_1["QSL_NOTIFICATION_MARKER_GCS_URI"] = env["QSL_NOTIFICATION_MARKER_GCS_URI"]
+    with pytest.raises(ValueError, match="candidate_non_execution_conflict"):
+        unified.persist_candidate(same_day_event(cand_env_1), env=cand_env_1, store=None)
+
+    # Direction 2: real run persisted via two-store wiring must reject a subsequent paused receipt.
+    stores_dir2 = {}
+    monkeypatch.setattr(unified, "GCSNotificationStore", lambda uri: stores_dir2.setdefault(uri, MemoryStore()))
+    cand_env_2 = candidate_env()
+    cand_env_2["DIGEST_CANDIDATES_GCS_URI"] = env["DIGEST_CANDIDATES_GCS_URI"]
+    cand_env_2["QSL_NOTIFICATION_MARKER_GCS_URI"] = env["QSL_NOTIFICATION_MARKER_GCS_URI"]
+    unified.persist_candidate(same_day_event(cand_env_2), env=cand_env_2, store=None)
+    assert stores_dir2[cand_env_2["DIGEST_CANDIDATES_GCS_URI"]] is not stores_dir2[cand_env_2["QSL_NOTIFICATION_MARKER_GCS_URI"]]
     with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
         unified.emit_archived(env, now=NOW, read=forbidden, store=None)
 
