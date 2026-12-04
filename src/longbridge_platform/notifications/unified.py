@@ -738,9 +738,9 @@ def _emit_paused_receipt(env, *, current, store=None):
     state_store = injected_store or GCSNotificationStore(env.get("QSL_NOTIFICATION_MARKER_GCS_URI", ""))
     key = f"{identity['platform_id']}/{day}/{slot}"
     version, previous = state_store.read(f"candidate_state/{key}")
-    if not previous and store.read(key)[1] is not None:
+    if previous is None and store.read(key)[1] is not None:
         raise ValueError("notification_candidate_history_unknown")
-    if previous:
+    if previous is not None:
         if (not isinstance(previous, Mapping)
                 or previous.get("schema_version") != "qsl.digest_candidates.v1"
                 or not isinstance(previous.get("notification_events", {}), Mapping)
@@ -754,8 +754,8 @@ def _emit_paused_receipt(env, *, current, store=None):
             for item in (previous.get("runs") or ())
         ):
             raise ValueError("notification_paused_contradicts_runs")
-    preserved_events = dict(previous.get("notification_events") or {}) if previous else {}
-    preserved_conflicts = list(previous.get("notification_conflicts") or []) if previous else []
+    preserved_events = dict(previous.get("notification_events") or {}) if previous is not None else {}
+    preserved_conflicts = list(previous.get("notification_conflicts") or []) if previous is not None else []
     row = {
         **identity, "source_run_id": f"paused-{day}", "business_day": day,
         "actually_ran": False, "as_of": current.isoformat(), "status": "ok",

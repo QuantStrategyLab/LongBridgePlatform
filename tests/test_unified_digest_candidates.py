@@ -587,15 +587,16 @@ def test_paused_receipt_rejects_corrupt_state_schema_slot_and_json_enablement_co
     with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
         unified.emit_archived(env, now=NOW, read=forbidden, store=corrupt_run_store)
 
-    # 2. Unknown schema_version in previous state fails closed.
-    future_schema_store = MemoryStore()
-    assert future_schema_store.compare_and_set(
-        f"candidate_state/{key}", None,
+    # 2. Unknown schema_version or present-but-falsy candidate_state fails closed.
+    for bad_state in (
         {"schema_version": "qsl.digest_candidates.v2", "notification_scope_key": unified._hash(identity),
          "notification_events": {}, "notification_source_runs": {}, "notification_conflicts": [], "runs": []},
-    )
-    with pytest.raises(ValueError, match="notification_candidate_history_unknown"):
-        unified.emit_archived(env, now=NOW, read=forbidden, store=future_schema_store)
+        {},
+    ):
+        future_schema_store = MemoryStore()
+        assert future_schema_store.compare_and_set(f"candidate_state/{key}", None, bad_state)
+        with pytest.raises(ValueError, match="notification_candidate_history_unknown"):
+            unified.emit_archived(env, now=NOW, read=forbidden, store=future_schema_store)
 
     # 3. RUNTIME_TARGET_ENABLED=false with JSON runtime_target_enabled=True fails closed.
     conflict_env = paused_env()
