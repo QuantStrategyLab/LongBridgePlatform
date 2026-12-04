@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 from decimal import Decimal, InvalidOperation
 import re
@@ -27,7 +28,12 @@ from longbridge_platform.application.account_financing import project_native_fin
 
 ENABLED_ENV_NAME = "LONGBRIDGE_BROKER_RECONCILIATION_ENABLED"
 ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_ENABLED"
+ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME = "LONGBRIDGE_ACCOUNT_SNAPSHOT_STABLE_BINDING"
 ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND = "deployment_scope_token_version"
+ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND = "deployment_scope_stable"
+ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS = frozenset(
+    {ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND, ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND}
+)
 EXPECTED_DIGESTS_ENV_NAME = "LONGBRIDGE_RECONCILIATION_EXPECTED_DIGESTS_JSON"
 SUPPORTED_ACCOUNT_SCOPES = frozenset({"PAPER", "HK", "SG"})
 _EXPECTED_DIGEST_KEYS = (
@@ -68,6 +74,8 @@ _WORKING_ORDER_STATUSES = frozenset(
 )
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+LOGGER = logging.getLogger(__name__)
+
 
 class LongBridgeReconciliationReadError(RuntimeError):
     """A required read-only LongBridge surface was unavailable or incomplete."""
@@ -88,6 +96,17 @@ def account_snapshot_enabled(env_reader: Callable[[str, str], str | None]) -> bo
     )
 
 
+def account_snapshot_stable_binding_enabled(
+    env_reader: Callable[[str, str], str | None],
+) -> bool:
+    """Require an explicit exact boolean; missing or malformed values stay off."""
+
+    return (
+        str(env_reader(ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME, "") or "").strip().lower()
+        == "true"
+    )
+
+
 def build_account_snapshot_source_binding(
     *,
     version_name: str | None,
@@ -96,23 +115,45 @@ def build_account_snapshot_source_binding(
     revision: str | None,
     account_scope: str,
     region: str | None = None,
+    stable_binding: bool = False,
 ) -> dict[str, object]:
-    """Hash one deployment, scope, and token version. Missing parts stay unbound."""
+    """Hash one deployment scope, optionally excluding rotating token versions.
+
+    The default ``deployment_scope_token_version`` binding also hashes
+    ``version_name`` and ``revision`` so each Cloud Run revision and Secret
+    version rotates the ID. ``deployment_scope_stable`` hashes only immutable
+    deployment identity, so revision rolls and ``:latest`` rotations keep the
+    same ID. Both modes fail closed when a field they hash is missing.
+    """
 
     version = _text(version_name)
     project = _text(project_id)
     service_name = _text(service)
     revision_name = _text(revision)
     scope = _text(account_scope).upper()
-    if not version or not project or not service_name or not revision_name or not scope:
-        return _unavailable_account_snapshot_source_binding()
-    payload = {
-        "account_scope": scope,
-        "project_id": project,
-        "revision": revision_name,
-        "service": service_name,
-        "version_name": version,
-    }
+    kind = (
+        ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+        if stable_binding
+        else ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+    )
+    if stable_binding:
+        if not project or not service_name or not scope:
+            return _unavailable_account_snapshot_source_binding(kind=kind)
+        payload = {
+            "account_scope": scope,
+            "project_id": project,
+            "service": service_name,
+        }
+    else:
+        if not version or not project or not service_name or not revision_name or not scope:
+            return _unavailable_account_snapshot_source_binding(kind=kind)
+        payload = {
+            "account_scope": scope,
+            "project_id": project,
+            "revision": revision_name,
+            "service": service_name,
+            "version_name": version,
+        }
     region_name = _text(region)
     if region_name:
         payload["region"] = region_name
@@ -120,15 +161,17 @@ def build_account_snapshot_source_binding(
         json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("utf-8")
     ).hexdigest()
     return {
-        "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+        "kind": kind,
         "status": "bound",
         "id": digest,
     }
 
 
-def _unavailable_account_snapshot_source_binding() -> dict[str, object]:
+def _unavailable_account_snapshot_source_binding(
+    *, kind: str = ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+) -> dict[str, object]:
     return {
-        "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+        "kind": kind,
         "status": "unavailable",
         "id": None,
     }
@@ -137,19 +180,25 @@ def _unavailable_account_snapshot_source_binding() -> dict[str, object]:
 def _public_account_snapshot_source_binding(value: object) -> dict[str, object]:
     if not isinstance(value, Mapping):
         return _unavailable_account_snapshot_source_binding()
+    kind = value.get("kind")
+    valid_kind = (
+        kind if isinstance(kind, str) and kind in ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS else None
+    )
     binding_id = value.get("id")
     if (
-        value.get("kind") == ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+        valid_kind is not None
         and value.get("status") == "bound"
         and isinstance(binding_id, str)
         and _SHA256_PATTERN.fullmatch(binding_id)
     ):
         return {
-            "kind": ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND,
+            "kind": valid_kind,
             "status": "bound",
             "id": binding_id,
         }
-    return _unavailable_account_snapshot_source_binding()
+    return _unavailable_account_snapshot_source_binding(
+        kind=valid_kind or ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+    )
 
 
 def _text(value: object) -> str:
@@ -715,6 +764,60 @@ def run_read_only_broker_reconciliation(
         return {"status": "blocked", "reason": "broker_reconciliation_collection_failed"}, 503
 
 
+_TOKEN_EXPIRED_PATTERN = re.compile(
+    r"\b(?:401001|401003)\b"
+    r"|\bexpired\s+(?:access\s+)?token\b"
+    r"|\b(?:access\s+)?token(?:\s+has|\s+is)?\s+expired\b"
+)
+_AUTH_REJECTED_PATTERN = re.compile(
+    r"\b(?:401|403|401004|403205|unauthorized|unauthenticated|forbidden|"
+    r"permission denied|ip is not allowed|invalid\s+(?:access\s+)?token|"
+    r"(?:access\s+)?token(?:\s+is)?\s+invalid|app key|signature|"
+    r"authentication|authorization|auth)\b"
+)
+_CLOUD_INFRA_PATTERN = re.compile(r"\b(?:secretmanager|secret manager|iam\.serviceaccounts)\b")
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(chain) < 12:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+    return chain
+
+
+def _classify_account_snapshot_failure(exc: Exception) -> str:
+    """Map one failure (including wrapped causes) to a closed, redacted category."""
+
+    chain = _exception_chain(exc)
+    for item in chain:
+        module = type(item).__module__ or ""
+        message = str(item).lower()
+        if module.startswith("google.") or _CLOUD_INFRA_PATTERN.search(message):
+            return "collection_error"
+    for item in chain:
+        message = str(item).lower()
+        if _TOKEN_EXPIRED_PATTERN.search(message):
+            return "broker_token_expired"
+    for item in chain:
+        message = str(item).lower()
+        if _AUTH_REJECTED_PATTERN.search(message) or isinstance(item, PermissionError):
+            return "broker_auth_rejected"
+    for item in chain:
+        message = str(item).lower()
+        if isinstance(item, (TimeoutError, ConnectionError)) or any(
+            marker in message
+            for marker in ("timeout", "timed out", "deadline exceeded", "connection")
+        ):
+            return "broker_upstream_timeout"
+    if isinstance(exc, (LongBridgeReconciliationReadError, ValueError, KeyError, TypeError)):
+        return "snapshot_data_invalid"
+    return "collection_error"
+
+
 def run_read_only_account_snapshot(
     *,
     enabled: bool,
@@ -873,12 +976,21 @@ def run_read_only_account_snapshot(
         if observations.financing:
             payload["financing"] = list(observations.financing)
         return payload, 200
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning(
+            "account_snapshot_blocked scope=%s category=%s exception_type=%s",
+            scope,
+            _classify_account_snapshot_failure(exc),
+            type(exc).__name__,
+        )
         return {"status": "blocked", "reason": "account_snapshot_collection_failed"}, 503
 
 
 __all__ = [
     "ACCOUNT_SNAPSHOT_ENABLED_ENV_NAME",
+    "ACCOUNT_SNAPSHOT_STABLE_BINDING_ENV_NAME",
+    "ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND",
+    "ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS",
     "ENABLED_ENV_NAME",
     "EXPECTED_DIGESTS_ENV_NAME",
     "LongBridgeReconciliationCandidate",
@@ -886,6 +998,7 @@ __all__ = [
     "LongBridgeReconciliationReadError",
     "ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND",
     "account_snapshot_enabled",
+    "account_snapshot_stable_binding_enabled",
     "build_account_snapshot_source_binding",
     "build_reconciliation_candidate",
     "collect_read_only_reconciliation_observations",
