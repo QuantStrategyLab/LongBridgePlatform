@@ -736,7 +736,10 @@ def _emit_paused_receipt(env, *, current, store=None):
     if previous:
         if previous.get("notification_scope_key") != _hash(identity):
             raise ValueError("notification_candidate_scope_conflict")
-        if previous.get("notification_source_runs"):
+        if previous.get("notification_source_runs") or any(
+            isinstance(item, Mapping) and item.get("reason_code") != "paused"
+            for item in (previous.get("runs") or ())
+        ):
             raise ValueError("notification_paused_contradicts_runs")
     preserved_events = dict(previous.get("notification_events") or {}) if previous else {}
     preserved_conflicts = list(previous.get("notification_conflicts") or []) if previous else []

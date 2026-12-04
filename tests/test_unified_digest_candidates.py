@@ -448,6 +448,17 @@ def test_paused_receipt_fail_closed_guards_scope_history_cas_and_marker_prefix()
     with pytest.raises(ValueError, match="notification_candidate_scope_conflict"):
         unified.emit_archived(env, now=NOW, read=forbidden, store=scope_store)
 
+    # 2b. Non-paused run row in previous['runs'] with empty notification_source_runs -> fails closed.
+    legacy_run_store = MemoryStore()
+    assert legacy_run_store.compare_and_set(
+        f"candidate_state/{key}", None,
+        {"schema_version": "qsl.digest_candidates.v1", "notification_scope_key": unified._hash(identity),
+         "notification_events": {}, "notification_source_runs": {}, "notification_conflicts": [],
+         "runs": [{**identity, "business_day": "2026-10-15", "actually_ran": True, "status": "ok"}]},
+    )
+    with pytest.raises(ValueError, match="notification_paused_contradicts_runs"):
+        unified.emit_archived(env, now=NOW, read=forbidden, store=legacy_run_store)
+
     # 3. Concurrent CAS failure -> CandidatePersistenceError.
     class FailingCasStore(MemoryStore):
         def compare_and_set(self, _key, _version, _value):
