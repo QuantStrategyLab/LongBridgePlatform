@@ -35,9 +35,9 @@ jobs:
       contents: read
       id-token: write
     env:
-      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ vars.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ secrets.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
       TARGET: ${{ inputs.target }}
       WARN_DAYS: ${{ inputs.warn_days }}
     steps:
@@ -61,7 +61,11 @@ jobs:
       - name: Inspect token expiry (names + days only)
         run: |
           set -euo pipefail
+          tmp_out="$(mktemp)"
+          trap 'rm -f "$tmp_out"' EXIT
           python scripts/inspect_longport_token_expiry.py \
             --project "$GCP_PROJECT_ID" \
             --target "$TARGET" \
-            --warn-days "$WARN_DAYS" | tee "$GITHUB_STEP_SUMMARY"
+            --warn-days "$WARN_DAYS" > "$tmp_out"
+          python -c 'import json, os, sys; pid = os.environ.get("GCP_PROJECT_ID", ""); scrub = lambda o: ({k: scrub(v) for k, v in o.items() if k != "project_id"} if isinstance(o, dict) else [scrub(v) for v in o] if isinstance(o, list) else (o.replace(pid, "<redacted-project>") if isinstance(o, str) and pid else o)); print(json.dumps(scrub(json.loads(open(sys.argv[1], encoding="utf-8").read())), sort_keys=True))' "$tmp_out" \
+            | tee "$GITHUB_STEP_SUMMARY"
