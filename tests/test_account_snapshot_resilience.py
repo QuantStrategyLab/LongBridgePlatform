@@ -316,3 +316,62 @@ def test_snapshot_connection_error_is_classified_as_upstream_timeout(caplog):
     )
     assert SECRET_MARKER not in caplog.text
     assert SECRET_MARKER not in repr(records[0].args)
+
+
+def test_stable_binding_passes_public_sanitizer_and_history_producer():
+    from datetime import datetime, timezone
+    import pytest
+
+    assert history.STABLE_SOURCE_KIND == ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND
+    assert history.VALID_SOURCE_KINDS == reconciliation.ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS
+
+    stable = reconciliation.build_account_snapshot_source_binding(
+        **_binding_payload(), stable_binding=True
+    )
+    sanitized = reconciliation._public_account_snapshot_source_binding(stable)
+    assert sanitized == stable
+
+    malformed_stable = {
+        "kind": ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
+        "status": "bound",
+        "id": "not-a-hex-digest",
+    }
+    assert reconciliation._public_account_snapshot_source_binding(malformed_stable) == {
+        "kind": ACCOUNT_SNAPSHOT_STABLE_SOURCE_BINDING_KIND,
+        "status": "unavailable",
+        "id": None,
+    }
+
+    now = datetime.now(timezone.utc)
+    cfg = history._ProducerConfig(
+        project_id="project-1",
+        target_id="hk",
+        account_scope="HK",
+        prefix="gs://example-bucket/longbridge/account_snapshots",
+    )
+    raw_body, obj_name = history._producer_history_object(
+        cfg,
+        stable,
+        balances=[{"currency": "HKD", "net_assets": "100.00", "total_cash": "100.00"}],
+        cash=[{
+            "currency": "HKD",
+            "available_cash": "100.00",
+            "frozen_cash": "0.00",
+            "settling_cash": "0.00",
+        }],
+        started=now,
+        finished=now,
+    )
+    assert stable["id"] in obj_name
+    parsed = json.loads(raw_body)
+    assert parsed["source_binding"] == stable
+
+    with pytest.raises(history._Rejected):
+        history._producer_history_object(
+            cfg,
+            {"kind": ["unhashable"], "status": "bound", "id": stable["id"]},
+            balances=[],
+            cash=[],
+            started=now,
+            finished=now,
+        )

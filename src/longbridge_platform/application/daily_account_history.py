@@ -234,9 +234,11 @@ def _producer_history_object(
     financing: Any = None,
     positions: Any = None,
 ) -> tuple[str, str]:
+    kind = source_binding.get("kind") if isinstance(source_binding, Mapping) else None
     if (
         not isinstance(source_binding, Mapping)
-        or source_binding.get("kind") not in VALID_SOURCE_KINDS
+        or not isinstance(kind, str)
+        or kind not in VALID_SOURCE_KINDS
         or source_binding.get("status") != "bound"
         or not isinstance(source_binding.get("id"), str)
         or not _BINDING_ID.fullmatch(source_binding["id"])

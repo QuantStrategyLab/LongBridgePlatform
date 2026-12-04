@@ -166,20 +166,24 @@ def _public_account_snapshot_source_binding(value: object) -> dict[str, object]:
     if not isinstance(value, Mapping):
         return _unavailable_account_snapshot_source_binding()
     kind = value.get("kind")
+    valid_kind = (
+        kind if isinstance(kind, str) and kind in ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS else None
+    )
     binding_id = value.get("id")
     if (
-        isinstance(kind, str)
-        and kind in ACCOUNT_SNAPSHOT_VALID_SOURCE_BINDING_KINDS
+        valid_kind is not None
         and value.get("status") == "bound"
         and isinstance(binding_id, str)
         and _SHA256_PATTERN.fullmatch(binding_id)
     ):
         return {
-            "kind": kind,
+            "kind": valid_kind,
             "status": "bound",
             "id": binding_id,
         }
-    return _unavailable_account_snapshot_source_binding()
+    return _unavailable_account_snapshot_source_binding(
+        kind=valid_kind or ACCOUNT_SNAPSHOT_SOURCE_BINDING_KIND
+    )
 
 
 def _text(value: object) -> str:
@@ -745,7 +749,9 @@ def run_read_only_broker_reconciliation(
         return {"status": "blocked", "reason": "broker_reconciliation_collection_failed"}, 503
 
 
-_HTTP_AUTH_CODE_PATTERN = re.compile(r"\b(?:401|403)\b")
+_AUTH_REJECTED_PATTERN = re.compile(
+    r"\b(?:401|403|unauthorized|forbidden|permission denied|app key|signature)\b"
+)
 
 
 def _classify_account_snapshot_failure(exc: Exception) -> str:
@@ -759,17 +765,7 @@ def _classify_account_snapshot_failure(exc: Exception) -> str:
         for marker in ("token expired", "expired token", "access token", "401001", "invalid token")
     ):
         return "broker_token_expired"
-    if _HTTP_AUTH_CODE_PATTERN.search(message) or any(
-        marker in message
-        for marker in (
-            "unauthorized",
-            "permission denied",
-            "forbidden",
-            "app key",
-            "signature",
-            "auth",
-        )
-    ):
+    if _AUTH_REJECTED_PATTERN.search(message):
         return "broker_auth_rejected"
     if isinstance(exc, (TimeoutError, ConnectionError)) or any(
         marker in message for marker in ("timeout", "timed out", "connection")
