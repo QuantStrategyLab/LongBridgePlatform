@@ -2631,3 +2631,29 @@ def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_
     )
     assert fail_proc.returncode == 2
     assert fail_proc.stdout == ""
+
+
+def test_archived_only_publish_failure_returns_structured_result(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    spies = _archived_spies([_object(_history())])
+
+    def broken_post(*_args, **_kwargs):
+        raise RuntimeError(f"tls failure {SECRET}")
+
+    result = snapshots.record_daily_account_snapshot(
+        env,
+        open_store=spies.open_store,
+        session_factory=spies.session_factory,
+        http_post=broken_post,
+        now_reader=lambda: ARCHIVED_NOW,
+        monotonic=lambda: 0.0,
+    )
+    assert result.status == "recorded"
+    assert result.publish_status == "unknown"
+    assert result.publish_category == "qrs_request_unknown"
+    assert SECRET not in repr(result)

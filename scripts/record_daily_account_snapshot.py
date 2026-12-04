@@ -570,8 +570,6 @@ def _record_archived_only(
             publish_status="skipped",
             publish_category="observation_stale" if rejected.category == "observation_stale" else "",
         )
-    except Exception:
-        return DailyAccountRecordResult("error", "gcs_read_failed", publish_status="skipped")
 
     body, record = selected
     _snapshot_diagnostic(diagnostics, phase="publish_check")
@@ -579,6 +577,8 @@ def _record_archived_only(
         fresh = _is_fresh(record, _utc_now(now_reader))
     except _Rejected as rejected:
         return DailyAccountRecordResult("error", rejected.category, publish_status="skipped")
+    except Exception:
+        return DailyAccountRecordResult("error", "observation_invalid", publish_status="skipped")
     if not fresh:
         return DailyAccountRecordResult(
             "error",
@@ -589,9 +589,12 @@ def _record_archived_only(
     if sync_config is None:
         return DailyAccountRecordResult("recorded", publish_status="disabled")
     _snapshot_diagnostic(diagnostics, phase="publish")
-    publish_status, publish_category = _publish_account_facts(
-        sync_config, body, record, http_post=http_post
-    )
+    try:
+        publish_status, publish_category = _publish_account_facts(
+            sync_config, body, record, http_post=http_post
+        )
+    except Exception:
+        return DailyAccountRecordResult("recorded", "", "unknown", "qrs_request_unknown")
     return DailyAccountRecordResult("recorded", "", publish_status, publish_category)
 
 
