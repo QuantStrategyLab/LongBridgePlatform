@@ -197,10 +197,12 @@ class OAuthTokenRecord:
         )
 
 
+_STATUS_EXCEPTION_NAMES = {404: "NotFound", 412: "PreconditionFailed"}
+
+
 def _is_http_status(exc: Exception, status: int) -> bool:
-    return getattr(exc, "code", None) == status or type(exc).__name__ == (
-        "NotFound" if status == 404 else "PreconditionFailed"
-    )
+    expected_name = _STATUS_EXCEPTION_NAMES.get(status)
+    return getattr(exc, "code", None) == status or (expected_name is not None and type(exc).__name__ == expected_name)
 
 
 class GcsOAuthTokenStore:
@@ -272,7 +274,11 @@ def _parse_token_response(resp: Any, *, now_ts: int, fallback_refresh_token: str
     if not isinstance(body, Mapping):
         body = {}
     err_code = str(body.get("error") or "").strip().lower()
-    if status in (400, 401) or err_code in _REAUTH_OAUTH_ERRORS:
+    if err_code in ("invalid_client", "invalid_request", "invalid_scope"):
+        raise LongBridgeOAuthError(CONFIG_INVALID)
+    if status == 401 or err_code in _REAUTH_OAUTH_ERRORS:
+        raise LongBridgeOAuthError(REAUTH_REQUIRED)
+    if status == 400:
         raise LongBridgeOAuthError(REAUTH_REQUIRED)
     if status != 200:
         raise LongBridgeOAuthError(UPSTREAM_ERROR)
@@ -748,14 +754,19 @@ def main(argv: list[str] | None = None) -> int:
                 client_id=args.client_id, redirect_uri=args.redirect_uri, scope=args.scope, base_url=args.base_url
             )
         else:
-            secret = os.getenv(args.client_secret_env) if args.client_secret_env else None
+            secret: str | None = None
+            if args.client_secret_env:
+                raw_secret = os.getenv(args.client_secret_env)
+                if not raw_secret:
+                    raise LongBridgeOAuthError(CONFIG_INVALID)
+                secret = raw_secret
             out = bootstrap_oauth_token_to_gcs(
                 client_id=args.client_id,
                 redirect_uri=args.redirect_uri,
                 code=args.code,
                 code_verifier=args.code_verifier,
                 token_gcs_uri=args.token_gcs_uri,
-                client_secret=secret or None,
+                client_secret=secret,
                 base_url=args.base_url,
                 if_generation_match=args.if_generation_match,
             )

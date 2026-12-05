@@ -102,6 +102,76 @@ def test_gcs_store_wraps_client_factory_errors() -> None:
     assert save_exc.value.reason_code == oauth.STORE_UNAVAILABLE
 
 
+def test_gcs_store_real_status_translations_and_optimistic_lock() -> None:
+    class NotFound(Exception):
+        code = 404
+
+    class PreconditionFailed(Exception):
+        code = 412
+
+    assert not oauth._is_http_status(PreconditionFailed(), 500)
+
+    state: dict[str, Any] = {"data": None, "generation": 0, "fail_412_once": False, "peer_bytes": None}
+
+    class _FakeBlob:
+        generation: int | None = None
+
+        def reload(self) -> None:
+            if state["data"] is None:
+                raise NotFound("missing")
+            self.generation = state["generation"]
+
+        def download_as_bytes(self, *, if_generation_match: int | None = None) -> bytes:
+            assert if_generation_match == state["generation"]
+            return state["data"]
+
+        def upload_from_string(self, data: bytes, *, content_type: str, if_generation_match: int | None = None) -> None:
+            assert content_type == "application/json"
+            if state["fail_412_once"]:
+                state["fail_412_once"] = False
+                state["data"] = state["peer_bytes"]
+                state["generation"] += 1
+                raise PreconditionFailed("stale generation")
+            if if_generation_match is not None and if_generation_match != state["generation"]:
+                raise PreconditionFailed("mismatch")
+            state["data"] = data
+            state["generation"] += 1
+            self.generation = state["generation"]
+
+    class _FakeBucket:
+        def blob(self, name: str) -> _FakeBlob:
+            assert name == "oauth/hk.json"
+            return _FakeBlob()
+
+    class _FakeClient:
+        def bucket(self, name: str) -> _FakeBucket:
+            assert name == "example-bucket"
+            return _FakeBucket()
+
+    store = oauth.GcsOAuthTokenStore("gs://example-bucket/oauth/hk.json", client_factory=_FakeClient)
+    # Missing blob (404 / NotFound) maps to REAUTH_REQUIRED
+    with pytest.raises(oauth.LongBridgeOAuthError) as missing_exc:
+        store.load()
+    assert missing_exc.value.reason_code == oauth.REAUTH_REQUIRED
+
+    # Save + load round-trip via real GcsOAuthTokenStore
+    gen1 = store.save_optimistic(oauth.OAuthTokenRecord("at-1", "rt-1", 1100), if_generation_match=0)
+    assert gen1 == 1
+    rec1, loaded_gen = store.load()
+    assert rec1.access_token == "at-1" and loaded_gen == 1
+
+    # Direct 412 translates to _GcsPreconditionConflict
+    with pytest.raises(oauth._GcsPreconditionConflict):
+        store.save_optimistic(oauth.OAuthTokenRecord("at-x", "rt-x", 5000), if_generation_match=99)
+
+    # Full OAuthTokenManager race through real GcsOAuthTokenStore adopts peer token on 412
+    state["fail_412_once"] = True
+    state["peer_bytes"] = oauth.OAuthTokenRecord("at-peer-real", "rt-peer-real", 6000).to_json_bytes()
+    http = _FakeHttp(post_responses=[_FakeResponse(200, {"access_token": "at-mine", "expires_in": 3600})])
+    mgr = oauth.OAuthTokenManager(_cfg(), store, http_client=http, clock=lambda: 1000.0)
+    assert mgr.get_valid_access_token() == ("at-peer-real", 2)
+
+
 def test_token_manager_cache_refresh_race_and_redaction() -> None:
     # Fresh hit avoids HTTP
     store = _MemoryStore(oauth.OAuthTokenRecord("at-fresh", "rt-1", 5000), generation=3)
