@@ -2266,3 +2266,452 @@ def test_heartbeat_cloud_identity_comes_from_protected_configuration():
     for setting in ["GCP_PROJECT_ID", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT"]:
         assert workflow.count(f"{setting}: ${{{{ secrets.{setting} }}}}") == 2
     assert "GOOGLE_CLOUD_PROJECT_NUMBER: ${{ secrets.GCP_PROJECT_NUMBER }}" in workflow
+
+
+ARCHIVED_PREFIX = "gs://example-account-archive/longbridge/account_snapshots"
+ARCHIVED_SERVICE_URL = "https://example-paper-service-abc123-de.a.run.app"
+ARCHIVED_NOW = T0 + timedelta(seconds=5)
+
+
+def _archived_env(monkeypatch, target_id="paper", **overrides):
+    monkeypatch.setattr(snapshots, "_EXPECTED_GCS_PREFIX", ARCHIVED_PREFIX)
+    values = {
+        "ACCOUNT_HISTORY_OBSERVATION_MODE": "archived_only",
+        "ACCOUNT_HISTORY_GCS_PREFIX": ARCHIVED_PREFIX,
+        "ACCOUNT_HISTORY_SERVICE_URL": ARCHIVED_SERVICE_URL,
+        "RUNTIME_TARGET_ENABLED": "false",
+    }
+    values.update(overrides)
+    return _env(target_id, **values)
+
+
+def _archived_spies(objects=()):
+    spies = _Spies(objects=objects)
+    spies.storage.bucket = lambda bucket: spies.storage
+    return spies
+
+
+def _record_archived(env, spies=None, *, times=None, diagnostics=None):
+    spies = spies or _archived_spies()
+    spies.session_factory = lambda: pytest.fail("archived_only must not create a scheduler session")
+    return _record(env, spies, times=times or [ARCHIVED_NOW], diagnostics=diagnostics)
+
+
+def test_archived_only_publishes_fresh_same_source_without_scheduler(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    diagnostics = {}
+    spies = _archived_spies([_object(_history())])
+
+    result, spies = _record_archived(env, spies, diagnostics=diagnostics)
+
+    assert result.status == "recorded"
+    assert result.publish_status == "published"
+    assert spies.session.calls == []
+    assert spies.open_calls == ["fake-project"]
+    assert len(spies.posts) == 1 and spies.posts[0][0] == QRS_URL
+    assert any(
+        call[1]["prefix"] == f"longbridge/account_snapshots/paper/{BINDING}/2026-09-28/"
+        for call in spies.storage.list_calls
+    )
+    assert all(
+        call[1]["prefix"].startswith(f"longbridge/account_snapshots/paper/{BINDING}/")
+        for call in spies.storage.list_calls
+    )
+    published = json.loads(spies.posts[0][1]["data"])
+    assert published["target_id"] == "paper" and published["account_scope"] == "PAPER"
+    assert published["source_binding"]["id"] == BINDING
+    assert diagnostics["phase"] == "publish"
+    assert diagnostics["polls"] == 0
+    assert diagnostics["reads"] == diagnostics["validated"] == 1
+    assert diagnostics["list_calls"] == len(spies.storage.list_calls)
+
+
+@pytest.mark.parametrize("runtime_target_enabled", [None, "true", "TRUE"])
+def test_archived_only_fails_closed_unless_runtime_target_is_exactly_false(
+    monkeypatch, runtime_target_enabled,
+):
+    env = _archived_env(monkeypatch)
+    if runtime_target_enabled is None:
+        env.pop("RUNTIME_TARGET_ENABLED")
+    else:
+        env["RUNTIME_TARGET_ENABLED"] = runtime_target_enabled
+    spies = _archived_spies([_object(_history())])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "runtime_target_not_disabled"
+    assert result.publish_status == "skipped"
+    assert spies.session.calls == [] and spies.open_calls == [] and spies.posts == []
+
+
+@pytest.mark.parametrize("stale_started", [T0 - timedelta(minutes=20), T0 - timedelta(days=1)])
+def test_archived_only_rejects_stale_snapshot_without_publishing(monkeypatch, stale_started):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    stale = _history(stale_started, stale_started + timedelta(seconds=1))
+    spies = _archived_spies([_object(stale)])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "observation_stale"
+    assert result.publish_status == "skipped"
+    assert spies.posts == []
+
+
+def test_archived_only_rechecks_freshness_immediately_before_publish(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    spies = _archived_spies([_object(_history())])
+    after_window = ARCHIVED_NOW + snapshots.OBSERVATION_WINDOW + timedelta(seconds=1)
+
+    result, spies = _record_archived(env, spies, times=[ARCHIVED_NOW, after_window])
+
+    assert result.status == "error"
+    assert result.category == "observation_stale"
+    assert result.publish_status == "rejected"
+    assert result.publish_category == "observation_stale"
+    assert spies.posts == []
+
+
+def test_archived_only_missing_snapshot_does_not_publish(monkeypatch):
+    env = _archived_env(monkeypatch)
+    spies = _archived_spies()
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "observation_missing"
+    assert spies.open_calls == ["fake-project"]
+    assert spies.posts == []
+
+
+def test_archived_only_rejects_payload_source_binding_mismatch(monkeypatch):
+    env = _archived_env(monkeypatch)
+    payload = _history(binding=OTHER_BINDING)
+    blob = _object(payload)
+    blob.name = blob.name.replace(f"/{OTHER_BINDING}/", f"/{BINDING}/")
+    spies = _archived_spies([blob])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "gcs_object_invalid"
+    assert spies.posts == []
+
+
+def test_archived_only_rejects_scope_mismatch(monkeypatch):
+    env = _archived_env(monkeypatch)
+    spies = _archived_spies([_object(_history(scope="SG"))])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "gcs_object_invalid"
+    assert spies.posts == []
+
+
+def test_archived_only_validates_config_and_sync_config_before_storage(monkeypatch):
+    bad_config = _archived_env(monkeypatch, ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID="not-a-binding")
+    spies = _archived_spies([_object(_history())])
+    result, spies = _record_archived(bad_config, spies)
+    assert result.status == "error" and result.category == "config_invalid"
+    assert spies.open_calls == [] and spies.posts == []
+
+    bad_sync = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL="https://qrs.example.test/other",
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    spies = _archived_spies([_object(_history())])
+    result, spies = _record_archived(bad_sync, spies)
+    assert result.status == "error" and result.category == "qrs_config_invalid"
+    assert spies.open_calls == [] and spies.posts == []
+
+
+def test_archived_only_without_sync_config_records_without_publish(monkeypatch):
+    env = _archived_env(monkeypatch)
+    spies = _archived_spies([_object(_history())])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "recorded" and result.publish_status == "disabled"
+    assert spies.posts == []
+
+
+def test_token_expiry_workflow_reads_cloud_identity_from_secrets_only():
+    workflow = (ROOT / ".github/workflows/inspect-longport-token-expiry.yml").read_text()
+    for setting in [
+        "GCP_PROJECT_ID",
+        "GCP_WORKLOAD_IDENTITY_PROVIDER",
+        "GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT",
+    ]:
+        assert workflow.count(f"{setting}: ${{{{ secrets.{setting} }}}}") == 1
+        assert f"vars.{setting}" not in workflow
+    assert "vars.GCP_" not in workflow
+    assert "contents: read" in workflow and "id-token: write" in workflow
+    assert "set -x" not in workflow
+    assert 'if k != "project_id"' in workflow
+    assert 'o.replace(pid, "<redacted-project>")' in workflow
+    for line in workflow.splitlines():
+        if "GITHUB_STEP_SUMMARY" in line:
+            assert "GCP_" not in line and "secrets." not in line
+
+
+def test_archived_only_selects_freshest_fresh_same_source_object(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    stale = _history(T0 - timedelta(minutes=20), T0 - timedelta(minutes=19))
+    older = _history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2))
+    newer = _history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4))
+    spies = _archived_spies([_object(stale), _object(older), _object(newer)])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "recorded" and result.publish_status == "published"
+    published = json.loads(spies.posts[0][1]["data"])
+    assert published["observed_finished_at"] == newer["observed_finished_at"]
+    assert published["observed_started_at"] == newer["observed_started_at"]
+
+
+def test_archived_only_fails_closed_when_newer_candidate_read_fails_or_times_out(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    older = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    newer = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    newer.error = RuntimeError("transient read error")
+    spies = _archived_spies([older, newer])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "gcs_read_failed"
+    assert spies.posts == []
+
+
+def test_archived_only_fails_closed_on_read_generation_mismatch_and_timeout(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    # 1. Generation mismatch on newer candidate raises _Rejected("generation_changed")
+    # inside candidate_phase == "read" and must never fall back to the older snapshot.
+    older = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    newer_gen = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    newer_gen.error = RuntimeError("412 precondition generation mismatch")
+    spies_gen = _archived_spies([older, newer_gen])
+    res_gen, spies_gen = _record_archived(env, spies_gen)
+    assert res_gen.status == "error"
+    assert res_gen.category == "generation_changed"
+    assert spies_gen.posts == []
+
+    # 2. Deadline exhaustion on newer candidate raises _Rejected("observation_timeout")
+    # inside candidate_phase == "read" and must never fall back to the older snapshot.
+    older_t = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    newer_t = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    spies_to = _archived_spies([older_t, newer_t])
+    list_calls = {"n": 0}
+    orig_list = spies_to.storage.list_blobs
+
+    def _counting_list(*args, **kwargs):
+        list_calls["n"] += 1
+        return orig_list(*args, **kwargs)
+
+    spies_to.storage.list_blobs = _counting_list
+
+    def _monotonic():
+        # Stay well inside budget during directory listing, then exhaust right at first read.
+        if list_calls["n"] < snapshots.ARCHIVED_LOOKBACK_DAYS:
+            return 1.0
+        return float(snapshots.WAIT_SECONDS + 10)
+
+    res_to = snapshots.record_daily_account_snapshot(
+        env,
+        open_store=spies_to.open_store,
+        session_factory=spies_to.session_factory,
+        http_post=spies_to.http_post,
+        now_reader=lambda: ARCHIVED_NOW,
+        monotonic=_monotonic,
+    )
+    assert res_to.status == "error"
+    assert res_to.category == "observation_timeout"
+    assert spies_to.posts == []
+
+    # 3. Conversely, once a fresh newer candidate is verified, a read error on an older
+    # archive object must NOT discard the validated fresh snapshot.
+    broken_older = _object(_history(T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)))
+    broken_older.error = RuntimeError("transient gcs read error on older archive")
+    fresh_newer = _object(_history(T0 + timedelta(seconds=3), T0 + timedelta(seconds=4)))
+    spies_ok = _archived_spies([broken_older, fresh_newer])
+    res_ok, spies_ok = _record_archived(env, spies_ok)
+    assert res_ok.status == "recorded"
+    assert res_ok.publish_status == "published"
+    assert len(spies_ok.posts) == 1
+
+
+def test_archived_only_rechecks_freshness_even_when_sync_disabled(monkeypatch):
+    env = _archived_env(monkeypatch)
+    spies = _archived_spies([_object(_history())])
+    after_window = ARCHIVED_NOW + snapshots.OBSERVATION_WINDOW + timedelta(seconds=1)
+
+    result, spies = _record_archived(env, spies, times=[ARCHIVED_NOW, after_window])
+
+    assert result.status == "error"
+    assert result.category == "observation_stale"
+    assert spies.posts == []
+
+
+@pytest.mark.parametrize("gap_days", [3, 4])
+def test_archived_only_reports_stale_across_weekend_and_holiday_archive(monkeypatch, gap_days):
+    env = _archived_env(monkeypatch)
+    prior_history = _history(T0 - timedelta(days=gap_days), T0 - timedelta(days=gap_days) + timedelta(seconds=1))
+    spies = _archived_spies([_object(prior_history)])
+
+    result, spies = _record_archived(env, spies)
+
+    assert result.status == "error"
+    assert result.category == "observation_stale"
+    assert spies.posts == []
+
+
+def test_token_expiry_workflow_scrubs_project_id_recursively_and_preserves_exit_code(tmp_path, monkeypatch):
+    import os
+    import re
+    import subprocess
+    import sys
+
+    workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "inspect-longport-token-expiry.yml"
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in workflow_text
+    assert 'tmp_out="$(mktemp)"' in workflow_text
+    match = re.search(r"python -c '([^']+)' \"\$tmp_out\"", workflow_text)
+    assert match is not None, "workflow must invoke one-line python -c scrubber on $tmp_out"
+    scrub_code = match.group(1)
+
+    sample = {
+        "project_id": "example-gcp-proj",
+        "results": [
+            {
+                "secret_name": "longport-token-sg",
+                "project_id": "example-gcp-proj",
+                "detail": "projects/example-gcp-proj/secrets/longport-token-sg/versions/latest",
+            }
+        ],
+    }
+    tmp_json = tmp_path / "out.json"
+    tmp_json.write_text(json.dumps(sample), encoding="utf-8")
+    env = {**os.environ, "GCP_PROJECT_ID": "example-gcp-proj"}
+    proc = subprocess.run(
+        [sys.executable, "-c", scrub_code, str(tmp_json)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cleaned = json.loads(proc.stdout)
+    dumped = json.dumps(cleaned, sort_keys=True)
+    assert "project_id" not in dumped
+    assert "example-gcp-proj" not in dumped
+    assert "<redacted-project>" in dumped
+
+    # Verify the real script's success path emits a single valid JSON document that
+    # the workflow's one-line scrubber parses cleanly while removing project_id everywhere.
+    import base64
+    import io
+    import time
+    from scripts import inspect_longport_token_expiry as token_expiry
+
+    future_payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": int(time.time() + 60 * 86400)}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    fake_jwt = f"hdr.{future_payload}.sig"
+    monkeypatch.setattr(token_expiry, "access_secret_latest", lambda *_a, **_k: fake_jwt)
+    captured = io.StringIO()
+    orig_stdout = sys.stdout
+    try:
+        sys.stdout = captured
+        rc = token_expiry.main(
+            ["--project", "example-gcp-proj", "--target", "sg", "--warn-days", "30"],
+        )
+    finally:
+        sys.stdout = orig_stdout
+    assert rc == 0
+    real_stdout = captured.getvalue()
+    parsed_real = json.loads(real_stdout)
+    assert parsed_real["project_id"] == "example-gcp-proj"
+    real_out = tmp_path / "real_out.json"
+    real_out.write_text(real_stdout, encoding="utf-8")
+    real_scrub = subprocess.run(
+        [sys.executable, "-c", scrub_code, str(real_out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cleaned_real = json.loads(real_scrub.stdout)
+    assert "project_id" not in json.dumps(cleaned_real)
+    assert "example-gcp-proj" not in real_scrub.stdout
+    assert "longport-token-sg" in real_scrub.stdout
+
+    # Verify the real script exits non-zero on invalid args (and does not emit bogus stdout)
+    # so `set -euo pipefail` + temp-file redirection fails the job instead of passing a pipeline.
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "inspect_longport_token_expiry.py"
+    fail_proc = subprocess.run(
+        [sys.executable, str(script_path), "--project", "example-gcp-proj"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail_proc.returncode == 2
+    assert fail_proc.stdout == ""
+
+
+def test_archived_only_publish_failure_returns_structured_result(monkeypatch):
+    env = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    spies = _archived_spies([_object(_history())])
+
+    def broken_post(*_args, **_kwargs):
+        raise RuntimeError(f"tls failure {SECRET}")
+
+    result = snapshots.record_daily_account_snapshot(
+        env,
+        open_store=spies.open_store,
+        session_factory=spies.session_factory,
+        http_post=broken_post,
+        now_reader=lambda: ARCHIVED_NOW,
+        monotonic=lambda: 0.0,
+    )
+    assert result.status == "recorded"
+    assert result.publish_status == "unknown"
+    assert result.publish_category == "qrs_request_unknown"
+    assert SECRET not in repr(result)
