@@ -7,6 +7,33 @@ from dataclasses import dataclass
 import os
 from typing import Any
 
+from longbridge_platform.application import oauth2_readonly as oauth2_module
+from longbridge_platform.application.oauth2_readonly import (
+    LongBridgeOAuthError,
+    READONLY_ONLY,
+    resolve_longbridge_auth_mode,
+)
+
+
+def _build_oauth2_readonly_context(
+    env_reader: Callable[..., str | None],
+    *,
+    pin_snapshot_token: bool = False,
+) -> tuple[Any, int]:
+    """Hydrate one OAuth token eagerly and return a read-only trade context."""
+
+    config = oauth2_module.LongBridgeOAuthConfig.from_env(env_reader)
+    manager = oauth2_module.OAuthTokenManager(
+        config, oauth2_module.GcsOAuthTokenStore(config.token_gcs_uri)
+    )
+    token, generation = manager.get_valid_access_token()
+    context = oauth2_module.OAuth2ReadOnlyTradeContext(
+        manager,
+        base_url=config.base_url,
+        pinned_access_token=token if pin_snapshot_token else None,
+    )
+    return context, generation
+
 
 @dataclass(frozen=True)
 class LongBridgeRuntimeBootstrap:
@@ -29,6 +56,8 @@ class LongBridgeRuntimeBootstrap:
 
     def build_contexts(self) -> tuple[Any, Any]:
         """Build broker contexts for a normal runtime bootstrap."""
+        if resolve_longbridge_auth_mode(self.env_reader) == "oauth2":
+            raise LongBridgeOAuthError(READONLY_ONLY)
         app_key, app_secret = self._read_app_credentials()
         token = self.refresh_token_if_needed_fn(
             self.fetch_token_from_secret_fn(self.project_id, self.secret_name),
@@ -42,6 +71,9 @@ class LongBridgeRuntimeBootstrap:
 
     def build_read_only_contexts(self) -> tuple[Any, Any]:
         """Build broker read contexts without refreshing or mutating a token secret."""
+        if resolve_longbridge_auth_mode(self.env_reader) == "oauth2":
+            context, _generation = _build_oauth2_readonly_context(self.env_reader)
+            return None, context
         app_key, app_secret = self._read_app_credentials()
         token = self.fetch_token_from_secret_fn(self.project_id, self.secret_name)
         return self.build_contexts_fn(app_key, app_secret, token)
@@ -52,6 +84,11 @@ class LongBridgeRuntimeBootstrap:
         fetch_token_with_metadata_fn: Callable[[str | None, str], Any],
     ) -> tuple[Any, Any, str | None]:
         """Build snapshot contexts from one metadata response, without refresh or another read."""
+        if resolve_longbridge_auth_mode(self.env_reader) == "oauth2":
+            context, generation = _build_oauth2_readonly_context(
+                self.env_reader, pin_snapshot_token=True
+            )
+            return None, context, f"oauth2-gcs-gen:{generation}"
         app_key, app_secret = self._read_app_credentials()
         metadata = fetch_token_with_metadata_fn(self.project_id, self.secret_name)
         token, version_name = _account_snapshot_token_version(metadata)

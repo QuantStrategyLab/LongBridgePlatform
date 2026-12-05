@@ -24,6 +24,7 @@ from quant_platform_kit.common.broker_reconciliation import (
 from quant_platform_kit.common.execution_state import build_execution_marker_store_from_env
 
 from longbridge_platform.application.account_financing import project_native_financing
+from longbridge_platform.application.oauth2_readonly import LongBridgeOAuthError
 
 
 ENABLED_ENV_NAME = "LONGBRIDGE_BROKER_RECONCILIATION_ENABLED"
@@ -776,6 +777,14 @@ _AUTH_REJECTED_PATTERN = re.compile(
     r"authentication|authorization|auth)\b"
 )
 _CLOUD_INFRA_PATTERN = re.compile(r"\b(?:secretmanager|secret manager|iam\.serviceaccounts)\b")
+_OAUTH_FAILURE_CATEGORIES = {
+    "longbridge_oauth_reauth_required": "broker_token_expired",
+    "longbridge_oauth_config_invalid": "broker_auth_rejected",
+    "longbridge_oauth_readonly_only": "broker_auth_rejected",
+    "longbridge_oauth_store_unavailable": "collection_error",
+    "longbridge_oauth_concurrency_conflict": "collection_error",
+    "longbridge_oauth_upstream_error": "collection_error",
+}
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -793,6 +802,9 @@ def _classify_account_snapshot_failure(exc: Exception) -> str:
     """Map one failure (including wrapped causes) to a closed, redacted category."""
 
     chain = _exception_chain(exc)
+    for item in chain:
+        if isinstance(item, LongBridgeOAuthError):
+            return _OAUTH_FAILURE_CATEGORIES.get(item.reason_code, "collection_error")
     for item in chain:
         module = type(item).__module__ or ""
         message = str(item).lower()
