@@ -220,10 +220,15 @@ def test_observation_environment_validation_and_collision_guards():
     with pytest.raises(RuntimeTargetManifestError, match="Duplicate observation GitHub Environment"):
         validate_runtime_target_manifest(dup)
 
+    same_as_own = _valid_payload()
+    same_as_own["targets"][0]["observation_environment"] = "longbridge-paper"
+    with pytest.raises(RuntimeTargetManifestError, match="collides with a deployment environment"):
+        validate_runtime_target_manifest(same_as_own)
+
     collide = _valid_payload()
     collide["targets"] = [
         {**copy.deepcopy(base), "id": "a", "service": "svc-a", "environment": "env-a", "observation_environment": "env-b"},
-        {**copy.deepcopy(base), "id": "b", "service": "svc-b", "environment": "env-b"},
+        {**copy.deepcopy(base), "id": "b", "service": "svc-b", "environment": "env-b", "observation_environment": "obs-b"},
     ]
-    with pytest.raises(RuntimeTargetManifestError, match="Duplicate observation GitHub Environment|collides"):
+    with pytest.raises(RuntimeTargetManifestError, match="collides with a deployment environment"):
         validate_runtime_target_manifest(collide)

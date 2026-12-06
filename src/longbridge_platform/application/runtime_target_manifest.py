@@ -199,11 +199,10 @@ def validate_runtime_target_manifest(
         entries.append(entry)
 
     for entry in entries:
-        if entry.observation_environment and entry.observation_environment != entry.environment:
-            if entry.observation_environment in seen_environments:
-                raise RuntimeTargetManifestError(
-                    f"observation_environment {entry.observation_environment!r} collides with a deployment environment"
-                )
+        if entry.observation_environment and entry.observation_environment in seen_environments:
+            raise RuntimeTargetManifestError(
+                f"observation_environment {entry.observation_environment!r} collides with a deployment environment"
+            )
 
     return RuntimeTargetManifest(
         schema_version=SCHEMA_VERSION,
