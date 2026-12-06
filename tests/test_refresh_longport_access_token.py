@@ -134,3 +134,13 @@ def test_call_longport_refresh_sends_expired_at():
     assert token == "rotated"
     query = parse_qs(urlparse(Req.last_url).query)
     assert "expired_at" in query
+
+
+def test_refresh_workflow_schedule_targets_paper_only():
+    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "refresh-longport-token.yml").read_text(encoding="utf-8")
+    assert 'cron: "15 23 * * 0"' in workflow
+    assert "TARGET: ${{ github.event_name == 'schedule' && 'paper' || inputs.target }}" in workflow
+    assert "DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}" in workflow
+    assert "FORCE: ${{ github.event_name == 'schedule' && 'false' || inputs.force }}" in workflow
+    assert "REFRESH_THRESHOLD_DAYS: ${{ github.event_name == 'schedule' && '45' || inputs.refresh_threshold_days }}" in workflow
+    assert "group: refresh-longport-token-${{ github.event_name == 'schedule' && 'paper' || inputs.target }}" in workflow
