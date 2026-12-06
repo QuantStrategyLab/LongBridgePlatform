@@ -6,7 +6,8 @@ name: Refresh LongPort Access Token
 # Never prints secret values.
 on:
   schedule:
-    - cron: "15 23 1,15 * *"
+    # Weekly Monday 07:15 CST (Sunday 23:15 UTC): guarantees Paper renews within 38..45d remaining (> 30d alert floor).
+    - cron: "15 23 * * 0"
   workflow_dispatch:
     inputs:
       target:
