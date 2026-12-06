@@ -10,6 +10,7 @@
       "mode": "paper",
       "enabled": false,
       "environment": "longbridge-paper",
+      "observation_environment": "longbridge-paper-observe",
       "service": "longbridge-quant-paper-service",
       "region": "asia-east1",
       "strategy_profile": "russell_top50_leader_rotation",
