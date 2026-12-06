@@ -362,9 +362,26 @@ def test_account_read_scope_403308_allows_snapshot_but_keeps_reconcile_fail_clos
     assert payload["known_recent_executions_7d_count"] == 0
     assert payload["open_orders_complete"] is False and payload["recent_orders_complete"] is False and payload["recent_executions_complete"] is False
 
-    # 403308 on /v1/asset/account or non-403308 403 on trade endpoints MUST still fail closed
+    # Forward reconciliation stays strictly fail-closed even if allow_unauthorized_trade_history=True
+    forward_anchor = datetime(2026, 11, 5, 0, 0, tzinfo=timezone.utc)
+    forward_now = datetime(2026, 11, 6, 0, 0, tzinfo=timezone.utc)
+    with pytest.raises(broker_reconciliation.LongBridgeReconciliationReadError) as fwd_exc:
+        broker_reconciliation.collect_read_only_reconciliation_observations(
+            None,
+            ctx,
+            account_scope="HK",
+            now=forward_now,
+            forward_anchor=forward_anchor,
+            forward_previous_cutoff=forward_anchor,
+            allow_unauthorized_trade_history=True,
+        )
+    assert isinstance(fwd_exc.value.__cause__, oauth.LongBridgeOAuthError)
+    assert fwd_exc.value.__cause__.reason_code == oauth.SCOPE_NOT_AUTHORIZED
+
+    # 403308 on /v1/asset/account or /v1/asset/stock, or non-403308 403 on trade endpoints MUST still fail closed
     for fail_handler in (
         lambda u, k: _FakeResponse(403, {"code": 403308}) if u.endswith("/v1/asset/account") else _snapshot_http_handler(u, k),
+        lambda u, k: _FakeResponse(403, {"code": 403308}) if u.endswith("/v1/asset/stock") else _snapshot_http_handler(u, k),
         lambda u, k: _FakeResponse(403, {"code": 403205}) if "/v1/trade/" in u else _snapshot_http_handler(u, k),
     ):
         bad_ctx = oauth.OAuth2ReadOnlyTradeContext(mgr, http_client=_FakeHttp(get_handler=fail_handler))

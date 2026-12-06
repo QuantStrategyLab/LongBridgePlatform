@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import inspect
 import json
 import logging
 import os
@@ -483,6 +482,11 @@ def collect_read_only_reconciliation_observations(
             return read_collection(name, **kwargs)
         except LongBridgeReconciliationReadError as exc:
             if allow_unauthorized_trade_history and not forward and _is_oauth_scope_not_authorized(exc):
+                LOGGER.info(
+                    "account_snapshot_trade_history_scope_omitted scope=%s collection=%s",
+                    scope,
+                    name,
+                )
                 return ()
             raise
 
@@ -808,16 +812,6 @@ def _is_oauth_scope_not_authorized(exc: BaseException) -> bool:
     )
 
 
-def _supports_keyword_arg(func: Callable[..., Any], name: str) -> bool:
-    try:
-        params = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    return name in params or any(
-        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
-    )
-
-
 def _exception_chain(exc: BaseException) -> list[BaseException]:
     chain: list[BaseException] = []
     seen: set[int] = set()
@@ -892,17 +886,13 @@ def run_read_only_account_snapshot(
         if not isinstance(built, tuple) or len(built) != 3:
             raise LongBridgeReconciliationReadError("Account snapshot data is invalid.")
         quote_context, trade_context, source_binding = built
-        collect_kwargs: dict[str, object] = {
-            "account_scope": scope,
-            "now": started_at,
-            "include_broker_balances": True,
-        }
-        if _supports_keyword_arg(collect_evidence, "allow_unauthorized_trade_history"):
-            collect_kwargs["allow_unauthorized_trade_history"] = True
         observations = collect_evidence(
             quote_context,
             trade_context,
-            **collect_kwargs,
+            account_scope=scope,
+            now=started_at,
+            include_broker_balances=True,
+            allow_unauthorized_trade_history=True,
         )
         finished_at = now_reader()
         if not isinstance(finished_at, datetime) or finished_at.utcoffset() is None:
