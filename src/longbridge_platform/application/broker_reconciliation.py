@@ -24,7 +24,10 @@ from quant_platform_kit.common.broker_reconciliation import (
 from quant_platform_kit.common.execution_state import build_execution_marker_store_from_env
 
 from longbridge_platform.application.account_financing import project_native_financing
-from longbridge_platform.application.oauth2_readonly import LongBridgeOAuthError
+from longbridge_platform.application.oauth2_readonly import (
+    LongBridgeOAuthError,
+    SCOPE_NOT_AUTHORIZED,
+)
 
 
 ENABLED_ENV_NAME = "LONGBRIDGE_BROKER_RECONCILIATION_ENABLED"
@@ -399,6 +402,7 @@ def collect_read_only_reconciliation_observations(
     now: datetime | None = None,
     lookback: timedelta = timedelta(days=7),
     include_broker_balances: bool = False,
+    allow_unauthorized_trade_history: bool = False,
     forward_anchor: datetime | None = None,
     forward_previous_cutoff: datetime | None = None,
     capture_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -473,6 +477,19 @@ def collect_read_only_reconciliation_observations(
     def read_collection(name: str, **kwargs: object) -> tuple[Any, ...]:
         return read_component(name, lambda: _read_collection(trade_context, name, **kwargs))
 
+    def read_optional_trade_collection(name: str, **kwargs: object) -> tuple[Any, ...]:
+        try:
+            return read_collection(name, **kwargs)
+        except LongBridgeReconciliationReadError as exc:
+            if allow_unauthorized_trade_history and not forward and _is_oauth_scope_not_authorized(exc):
+                LOGGER.info(
+                    "account_snapshot_trade_history_scope_omitted scope=%s collection=%s",
+                    scope,
+                    name,
+                )
+                return ()
+            raise
+
     balances = read_collection("account_balance")
     positions_reader = getattr(trade_context, "stock_positions", None)
     if not callable(positions_reader):
@@ -484,18 +501,18 @@ def collect_read_only_reconciliation_observations(
     channels = getattr(stock_positions, "channels", None)
     if not isinstance(channels, (list, tuple)) or not channels:
         raise LongBridgeReconciliationReadError("LongBridge reconciliation received incomplete positions.")
-    orders = read_collection(
+    orders = read_optional_trade_collection(
         "history_orders",
         start_at=query_start,
         end_at=reference_now,
     )
-    executions = read_collection(
+    executions = read_optional_trade_collection(
         "history_executions",
         start_at=query_start,
         end_at=reference_now,
     )
     # The history endpoint excludes today's trades; the SDK hides has_more.
-    today_executions = read_collection("today_executions")
+    today_executions = read_optional_trade_collection("today_executions")
     normalized_executions: dict[str, dict[str, object]] = {}
     for execution in (*executions, *today_executions):
         traded_at = getattr(execution, "trade_done_at", None)
@@ -784,7 +801,15 @@ _OAUTH_FAILURE_CATEGORIES = {
     "longbridge_oauth_store_unavailable": "collection_error",
     "longbridge_oauth_concurrency_conflict": "collection_error",
     "longbridge_oauth_upstream_error": "collection_error",
+    SCOPE_NOT_AUTHORIZED: "broker_auth_rejected",
 }
+
+
+def _is_oauth_scope_not_authorized(exc: BaseException) -> bool:
+    return any(
+        isinstance(item, LongBridgeOAuthError) and item.reason_code == SCOPE_NOT_AUTHORIZED
+        for item in _exception_chain(exc)
+    )
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -867,6 +892,7 @@ def run_read_only_account_snapshot(
             account_scope=scope,
             now=started_at,
             include_broker_balances=True,
+            allow_unauthorized_trade_history=True,
         )
         finished_at = now_reader()
         if not isinstance(finished_at, datetime) or finished_at.utcoffset() is None:
