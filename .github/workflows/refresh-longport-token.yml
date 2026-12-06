@@ -1,9 +1,12 @@
 name: Refresh LongPort Access Token
 
 # Pre-expiry Legacy token refresh into Secret Manager.
-# Default dry_run=true (plan only). Live mode: paper → sg → hk last.
-# Never prints secret values. No schedule (manual only).
+# Default manual dispatch uses dry_run=true (plan only).
+# Unattended schedule refreshes Paper ONLY when < 45 days remain (SG/HK use OAuth2).
+# Never prints secret values.
 on:
+  schedule:
+    - cron: "15 23 1,15 * *"
   workflow_dispatch:
     inputs:
       target:
@@ -34,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: refresh-longport-token-${{ inputs.target }}
+  group: refresh-longport-token-${{ github.event_name == 'schedule' && 'paper' || inputs.target }}
   cancel-in-progress: false
 
 jobs:
@@ -49,10 +52,10 @@ jobs:
       GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT: ${{ vars.GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT }}
-      TARGET: ${{ inputs.target }}
-      DRY_RUN: ${{ inputs.dry_run }}
-      FORCE: ${{ inputs.force }}
-      REFRESH_THRESHOLD_DAYS: ${{ inputs.refresh_threshold_days }}
+      TARGET: ${{ github.event_name == 'schedule' && 'paper' || inputs.target }}
+      DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+      FORCE: ${{ github.event_name == 'schedule' && 'false' || inputs.force }}
+      REFRESH_THRESHOLD_DAYS: ${{ github.event_name == 'schedule' && '45' || inputs.refresh_threshold_days }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
