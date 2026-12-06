@@ -1575,7 +1575,15 @@ class RequestHandlingTests(unittest.TestCase):
         observed = {"metadata_reads": 0}
         version_name = "projects/snapshot-project/secrets/longport-token-hk/versions/4"
 
-        def collect(quote_context, trade_context, *, account_scope, now, include_broker_balances):
+        def collect(
+            quote_context,
+            trade_context,
+            *,
+            account_scope,
+            now,
+            include_broker_balances,
+            allow_unauthorized_trade_history=False,
+        ):
             observed["collector"] = (quote_context, trade_context, account_scope, now)
             observed["include_broker_balances"] = include_broker_balances
             return reconciliation_module.LongBridgeReconciliationObservations(
@@ -1683,7 +1691,15 @@ class RequestHandlingTests(unittest.TestCase):
 
         observed = {"metadata_reads": 0}
 
-        def collect(quote_context, trade_context, *, account_scope, now, include_broker_balances):
+        def collect(
+            quote_context,
+            trade_context,
+            *,
+            account_scope,
+            now,
+            include_broker_balances,
+            allow_unauthorized_trade_history=False,
+        ):
             return reconciliation_module.LongBridgeReconciliationObservations(
                 account_scope={"configured_scope": account_scope, "account_channels": ["cash"]},
                 account_identity_match=False,
@@ -1809,7 +1825,15 @@ class RequestHandlingTests(unittest.TestCase):
             observed["store_reads"] += 1
             return Store()
 
-        def collect(quote_context, trade_context, *, account_scope, now, include_broker_balances):
+        def collect(
+            quote_context,
+            trade_context,
+            *,
+            account_scope,
+            now,
+            include_broker_balances,
+            allow_unauthorized_trade_history=False,
+        ):
             return reconciliation_module.LongBridgeReconciliationObservations(
                 account_scope={"configured_scope": account_scope, "account_channels": ["cash"]},
                 account_identity_match=False,
