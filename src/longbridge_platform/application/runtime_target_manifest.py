@@ -97,6 +97,7 @@ class RuntimeTargetEntry:
     enabled: bool = False
     label: str | None = None
     account_scope: str | None = None
+    observation_environment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,7 @@ def validate_runtime_target_manifest(
     seen_ids: set[str] = set()
     seen_services: set[str] = set()
     seen_environments: set[str] = set()
+    seen_observation_environments: set[str] = set()
 
     for index, raw_target in enumerate(raw_targets):
         path = f"$.targets[{index}]"
@@ -185,10 +187,22 @@ def validate_runtime_target_manifest(
             raise RuntimeTargetManifestError(
                 f"Duplicate GitHub Environment: {entry.environment!r}"
             )
+        effective_obs_env = entry.observation_environment or entry.environment
+        if effective_obs_env in seen_observation_environments:
+            raise RuntimeTargetManifestError(
+                f"Duplicate observation GitHub Environment: {effective_obs_env!r}"
+            )
         seen_ids.add(entry.id)
         seen_services.add(entry.service)
         seen_environments.add(entry.environment)
+        seen_observation_environments.add(effective_obs_env)
         entries.append(entry)
+
+    for entry in entries:
+        if entry.observation_environment and entry.observation_environment in seen_environments:
+            raise RuntimeTargetManifestError(
+                f"observation_environment {entry.observation_environment!r} collides with a deployment environment"
+            )
 
     return RuntimeTargetManifest(
         schema_version=SCHEMA_VERSION,
@@ -251,12 +265,16 @@ def _matrix_row_for_target(
             f"Target {target.id!r} is missing account_scope / default_account_region"
         )
 
+    observation_env = target.observation_environment or target.environment
+
     # mode is informational only; never use it as an enablement switch.
+    # Read-only observation profiles (guard/lifecycle/heartbeat) use observation_environment
+    # when configured so deployment-gated environments stay isolated from read-only telemetry.
     if profile == "guard":
         return {
             "id": target.id,
             "label": label,
-            "environment": target.environment,
+            "environment": observation_env,
             "service": target.service,
             "region": target.region,
             "mode": target.mode,
@@ -265,7 +283,7 @@ def _matrix_row_for_target(
         return {
             "id": target.id,
             "label": label,
-            "environment": target.environment,
+            "environment": observation_env,
             "account_scope": account_scope,
             "service": target.service,
             "region": target.region,
@@ -275,7 +293,7 @@ def _matrix_row_for_target(
         return {
             "id": target.id,
             "label": label,
-            "environment": target.environment,
+            "environment": observation_env,
             "mode": target.mode,
         }
     if profile == "sync":
@@ -305,7 +323,7 @@ def _validate_target(raw_target: Any, *, path: str) -> RuntimeTargetEntry:
     unknown = sorted(
         set(raw_target)
         - REQUIRED_TARGET_FIELDS
-        - {"enabled", "label", "account_scope", "description"}
+        - {"enabled", "label", "account_scope", "description", "observation_environment"}
     )
     if unknown:
         raise RuntimeTargetManifestError(
@@ -374,6 +392,15 @@ def _validate_target(raw_target: Any, *, path: str) -> RuntimeTargetEntry:
             f"{path}.account_scope must be a short non-empty string"
         )
 
+    observation_environment: str | None = None
+    if raw_target.get("observation_environment") is not None:
+        observation_environment = _require_match(
+            raw_target.get("observation_environment"),
+            field="observation_environment",
+            path=path,
+            pattern=_ENVIRONMENT_RE,
+        )
+
     secret_ref = _validate_secret_ref(raw_target.get("secret_ref"), path=f"{path}.secret_ref")
 
     return RuntimeTargetEntry(
@@ -387,6 +414,7 @@ def _validate_target(raw_target: Any, *, path: str) -> RuntimeTargetEntry:
         enabled=enabled,
         label=str(label).strip() if isinstance(label, str) else None,
         account_scope=str(account_scope).strip() if isinstance(account_scope, str) else None,
+        observation_environment=observation_environment,
     )
 
 

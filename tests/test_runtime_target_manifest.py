@@ -58,6 +58,7 @@ def test_checked_in_manifest_loads_existing_paper_hk_sg_targets():
     paper = by_id["paper"]
     assert paper.mode == "paper"
     assert paper.environment == "longbridge-paper"
+    assert paper.observation_environment == "longbridge-paper-observe"
     assert paper.service == "longbridge-quant-paper-service"
     assert paper.region == "asia-east1"
     assert paper.strategy_profile == "russell_top50_leader_rotation"
@@ -202,3 +203,32 @@ def test_validate_script_accepts_checked_in_manifest(tmp_path, monkeypatch, caps
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"schema_version": 1, "platform_id": "longbridge", "targets": []}), encoding="utf-8")
     assert module.main(["--path", str(bad)]) == 1
+
+
+def test_observation_environment_validation_and_collision_guards():
+    payload = _valid_payload()
+    payload["targets"][0]["observation_environment"] = "bad env!"
+    with pytest.raises(RuntimeTargetManifestError, match="observation_environment"):
+        validate_runtime_target_manifest(payload)
+
+    base = _valid_payload()["targets"][0]
+    dup = _valid_payload()
+    dup["targets"] = [
+        {**copy.deepcopy(base), "id": "a", "service": "svc-a", "environment": "env-a", "observation_environment": "obs-shared"},
+        {**copy.deepcopy(base), "id": "b", "service": "svc-b", "environment": "env-b", "observation_environment": "obs-shared"},
+    ]
+    with pytest.raises(RuntimeTargetManifestError, match="Duplicate observation GitHub Environment"):
+        validate_runtime_target_manifest(dup)
+
+    same_as_own = _valid_payload()
+    same_as_own["targets"][0]["observation_environment"] = "longbridge-paper"
+    with pytest.raises(RuntimeTargetManifestError, match="collides with a deployment environment"):
+        validate_runtime_target_manifest(same_as_own)
+
+    collide = _valid_payload()
+    collide["targets"] = [
+        {**copy.deepcopy(base), "id": "a", "service": "svc-a", "environment": "env-a", "observation_environment": "env-b"},
+        {**copy.deepcopy(base), "id": "b", "service": "svc-b", "environment": "env-b", "observation_environment": "obs-b"},
+    ]
+    with pytest.raises(RuntimeTargetManifestError, match="collides with a deployment environment"):
+        validate_runtime_target_manifest(collide)

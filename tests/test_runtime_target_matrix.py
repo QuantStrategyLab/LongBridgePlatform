@@ -21,7 +21,7 @@ EXPECTED_GUARD = [
     {
         "id": "paper",
         "label": "PAPER",
-        "environment": "longbridge-paper",
+        "environment": "longbridge-paper-observe",
         "service": "longbridge-quant-paper-service",
         "region": "asia-east1",
         "mode": "paper",
@@ -48,7 +48,7 @@ EXPECTED_LIFECYCLE = [
     {
         "id": "paper",
         "label": "PAPER",
-        "environment": "longbridge-paper",
+        "environment": "longbridge-paper-observe",
         "account_scope": "PAPER",
         "service": "longbridge-quant-paper-service",
         "region": "asia-east1",
@@ -78,7 +78,7 @@ EXPECTED_HEARTBEAT = [
     {
         "id": "paper",
         "label": "PAPER",
-        "environment": "longbridge-paper",
+        "environment": "longbridge-paper-observe",
         "mode": "paper",
     },
     {
