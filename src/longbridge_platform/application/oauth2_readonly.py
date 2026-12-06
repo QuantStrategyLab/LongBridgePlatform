@@ -35,11 +35,21 @@ STORE_UNAVAILABLE = "longbridge_oauth_store_unavailable"
 REAUTH_REQUIRED = "longbridge_oauth_reauth_required"
 CONCURRENCY_CONFLICT = "longbridge_oauth_concurrency_conflict"
 UPSTREAM_ERROR = "longbridge_oauth_upstream_error"
+SCOPE_NOT_AUTHORIZED = "longbridge_oauth_scope_not_authorized"
 REASON_CODES = frozenset(
-    {CONFIG_INVALID, READONLY_ONLY, STORE_UNAVAILABLE, REAUTH_REQUIRED, CONCURRENCY_CONFLICT, UPSTREAM_ERROR}
+    {
+        CONFIG_INVALID,
+        READONLY_ONLY,
+        STORE_UNAVAILABLE,
+        REAUTH_REQUIRED,
+        CONCURRENCY_CONFLICT,
+        UPSTREAM_ERROR,
+        SCOPE_NOT_AUTHORIZED,
+    }
 )
 _REAUTH_OAUTH_ERRORS = frozenset({"invalid_grant", "invalid_token", "unauthorized_client"})
 _REAUTH_API_CODES = frozenset({401001, 401003})
+_SCOPE_NOT_AUTHORIZED_API_CODES = frozenset({403308})
 _GCS_PREFIX = "gs:" + "//"
 
 
@@ -522,6 +532,8 @@ class OAuth2ReadOnlyTradeContext:
                     token, _ = self._tokens.get_valid_access_token(force_refresh=True, rejected_access_token=token)
                     continue
                 raise LongBridgeOAuthError(REAUTH_REQUIRED)
+            if status == 403 and api_code in _SCOPE_NOT_AUTHORIZED_API_CODES:
+                raise LongBridgeOAuthError(SCOPE_NOT_AUTHORIZED)
             if status != 200 or not isinstance(payload, Mapping) or api_code != 0:
                 raise LongBridgeOAuthError(UPSTREAM_ERROR)
             data = payload.get("data")

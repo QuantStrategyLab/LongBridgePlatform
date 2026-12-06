@@ -322,3 +322,57 @@ def test_bootstrap_routing_classification_and_cli(monkeypatch: pytest.MonkeyPatc
     res = oauth.bootstrap_oauth_token_to_gcs(client_id="cid-1", redirect_uri="http://127.0.0.1/cb", code="code2", code_verifier="ver2", token_gcs_uri="gs://example-bucket/t.json", http_client=ok_http, store=ok_store, clock=lambda: 1000.0)
     assert res["ok"] is True and res["generation"] == 1
     assert "secret-at-999" not in json.dumps(res) and "secret-rt-999" not in json.dumps(res)
+
+
+def test_account_read_scope_403308_allows_snapshot_but_keeps_reconcile_fail_closed() -> None:
+    store = _MemoryStore(oauth.OAuthTokenRecord("at-acct-only", "rt-1", 9000), generation=4)
+    now = datetime(2024, 12, 6, 12, 0, tzinfo=timezone.utc)
+
+    def account_read_only_handler(url: str, kwargs: dict[str, Any]) -> _FakeResponse:
+        if "/v1/trade/" in url:
+            return _FakeResponse(403, {"code": 403308, "message": "Target API's scope is not in authorized scopes"})
+        return _snapshot_http_handler(url, kwargs)
+
+    mgr = oauth.OAuthTokenManager(_cfg(), store, http_client=_FakeHttp(), clock=lambda: 1000.0)
+    ctx = oauth.OAuth2ReadOnlyTradeContext(mgr, http_client=_FakeHttp(get_handler=account_read_only_handler))
+
+    # Default reconciliation stays strictly fail-closed on 403308
+    with pytest.raises(broker_reconciliation.LongBridgeReconciliationReadError) as rec_exc:
+        broker_reconciliation.collect_read_only_reconciliation_observations(None, ctx, account_scope="HK", now=now)
+    assert isinstance(rec_exc.value.__cause__, oauth.LongBridgeOAuthError)
+    assert rec_exc.value.__cause__.reason_code == oauth.SCOPE_NOT_AUTHORIZED
+    assert broker_reconciliation._classify_account_snapshot_failure(rec_exc.value) == "broker_auth_rejected"
+
+    # /account-snapshot succeeds with balances/cash/positions/financing and empty incomplete order/execution views
+    binding = broker_reconciliation.build_account_snapshot_source_binding(
+        version_name="oauth2-gcs-gen:4", project_id="p", service="svc", revision="rev", account_scope="HK", stable_binding=True
+    )
+    payload, status = broker_reconciliation.run_read_only_account_snapshot(
+        enabled=True,
+        account_scope="HK",
+        build_read_only_contexts=lambda: (None, ctx, binding),
+        collect_evidence=broker_reconciliation.collect_read_only_reconciliation_observations,
+        now_reader=lambda: now,
+    )
+    assert status == 200
+    assert payload["broker_reported_balances"] == [{"currency": "HKD", "net_assets": "5200.5", "total_cash": "1200.5"}]
+    assert payload["positions"] == [{"symbol": "0700.HK", "currency": "HKD", "quantity": "10"}]
+    assert payload["known_non_terminal_orders_7d"] == []
+    assert payload["recent_orders_7d"] == []
+    assert payload["known_recent_executions_7d_count"] == 0
+    assert payload["open_orders_complete"] is False and payload["recent_orders_complete"] is False and payload["recent_executions_complete"] is False
+
+    # 403308 on /v1/asset/account or non-403308 403 on trade endpoints MUST still fail closed
+    for fail_handler in (
+        lambda u, k: _FakeResponse(403, {"code": 403308}) if u.endswith("/v1/asset/account") else _snapshot_http_handler(u, k),
+        lambda u, k: _FakeResponse(403, {"code": 403205}) if "/v1/trade/" in u else _snapshot_http_handler(u, k),
+    ):
+        bad_ctx = oauth.OAuth2ReadOnlyTradeContext(mgr, http_client=_FakeHttp(get_handler=fail_handler))
+        err_payload, err_status = broker_reconciliation.run_read_only_account_snapshot(
+            enabled=True,
+            account_scope="HK",
+            build_read_only_contexts=lambda c=bad_ctx: (None, c, binding),
+            collect_evidence=broker_reconciliation.collect_read_only_reconciliation_observations,
+            now_reader=lambda: now,
+        )
+        assert err_status == 503 and err_payload["status"] == "blocked"
