@@ -612,12 +612,14 @@ class OAuth2ReadOnlyTradeContext:
         start_time: int,
         end_time: int,
         size: int = 100,
-        max_pages: int = 20,
+        max_pages: int = 50,
     ) -> tuple[dict[str, Any], ...]:
         """Read-only GET /v1/asset/cashflow over [start_time, end_time] epoch seconds.
 
-        Raises LongBridgeOAuthError("longbridge_cashflow_truncated") if max_pages is
-        exhausted while the final page is still full, preventing silent truncation.
+        Paginates until an empty or absent ``list`` page confirms exhaustion (avoiding
+        assumptions about server-side page-size caps), and raises
+        LongBridgeOAuthError("longbridge_cashflow_truncated") if max_pages non-empty
+        pages are exhausted without reaching an empty page.
         """
         if end_time < start_time:
             raise ValueError("end_time must be >= start_time")
@@ -636,15 +638,15 @@ class OAuth2ReadOnlyTradeContext:
             )
             rows = data.get("list")
             if rows is None:
-                break
+                return tuple(collected)
             if not isinstance(rows, list):
                 raise LongBridgeOAuthError(UPSTREAM_ERROR)
+            if not rows:
+                return tuple(collected)
             for item in rows:
                 if not isinstance(item, Mapping):
                     raise LongBridgeOAuthError(UPSTREAM_ERROR)
                 collected.append(dict(item))
-            if len(rows) < clamped_size:
-                return tuple(collected)
         raise LongBridgeOAuthError(CASHFLOW_TRUNCATED)
 
     def history_orders(self, *, start_at: datetime, end_at: datetime) -> tuple[OAuthOrder, ...]:

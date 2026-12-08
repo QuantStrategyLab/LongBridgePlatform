@@ -185,16 +185,29 @@ def test_derive_url_and_publish_handles_success_and_errors() -> None:
 def test_oauth_cash_flow_pagination_truncation_and_validation() -> None:
     from longbridge_platform.application.oauth2_readonly import LongBridgeOAuthError, OAuth2ReadOnlyTradeContext
 
-    pages_multi = {
+    # Server silently caps page size below requested size=100 (short non-final page 1 + page 2 + empty page 3)
+    pages_clamped = {
         1: {"list": [{"id": "1"}, {"id": "2"}]},
         2: {"list": [{"id": "3"}]},
+        3: {"list": []},
     }
     ctx = OAuth2ReadOnlyTradeContext(None, pinned_access_token="synthetic-tok")
-    ctx._get_json = lambda path, params=None: pages_multi[params["page"]]  # type: ignore[method-assign]
-    rows = ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=5)
+    ctx._get_json = lambda path, params=None: pages_clamped[params["page"]]  # type: ignore[method-assign]
+    rows = ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5)
     assert [r["id"] for r in rows] == ["1", "2", "3"]
 
-    # When max_pages is hit on a full page, fail closed with longbridge_cashflow_truncated
+    # Absent or null 'list' terminates cleanly without spurious truncation
+    pages_null_end = {
+        1: {"list": [{"id": "10"}]},
+        2: {"list": None},
+    }
+    ctx._get_json = lambda path, params=None: pages_null_end[params["page"]]  # type: ignore[method-assign]
+    assert [r["id"] for r in ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5)] == ["10"]
+
+    ctx._get_json = lambda path, params=None: {}  # type: ignore[method-assign]
+    assert ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5) == ()
+
+    # When max_pages non-empty pages are exhausted without an empty page, fail closed
     ctx._get_json = lambda path, params=None: {"list": [{"id": "a"}, {"id": "b"}]}  # type: ignore[method-assign]
     with pytest.raises(LongBridgeOAuthError, match="longbridge_cashflow_truncated"):
         ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)
@@ -206,3 +219,77 @@ def test_oauth_cash_flow_pagination_truncation_and_validation() -> None:
     ctx._get_json = lambda path, params=None: {"list": ["not-a-dict"]}  # type: ignore[method-assign]
     with pytest.raises(LongBridgeOAuthError):
         ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)
+
+
+def test_sync_script_exit_codes_and_gcs_uri_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "sync_longbridge_external_flows.py"
+    spec = importlib.util.spec_from_file_location("sync_longbridge_external_flows", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    svc = {
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [
+                        {"env": [{"name": "LONGBRIDGE_OAUTH_TOKEN_GCS_URI", "value": "gs://example-bucket/hk.json"}]}
+                    ]
+                }
+            }
+        }
+    }
+    assert mod._extract_oauth_gcs_uri(svc) == "gs://example-bucket/hk.json"
+    assert mod._extract_oauth_gcs_uri({}) == ""
+
+    monkeypatch.setenv("ACCOUNT_FACTS_SYNC_ENABLED", "false")
+    assert mod.main([]) == 0
+
+    monkeypatch.setenv("ACCOUNT_FACTS_SYNC_ENABLED", "true")
+    for k in (
+        "ACCOUNT_FACTS_SYNC_URL",
+        "ACCOUNT_FACTS_SYNC_TOKEN",
+        "ACCOUNT_HISTORY_TARGET_ID",
+        "ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID",
+        "ACCOUNT_HISTORY_ACCOUNT_SCOPE",
+        "RUNTIME_HEARTBEAT_ACCOUNT_SCOPE",
+        "LONGBRIDGE_OAUTH_TOKEN_GCS_URI",
+    ):
+        monkeypatch.delenv(k, raising=False)
+    assert mod.main([]) == 1
+
+    monkeypatch.setenv("ACCOUNT_FACTS_SYNC_URL", "https://console.example/api/account-facts/sync")
+    monkeypatch.setenv("ACCOUNT_FACTS_SYNC_TOKEN", "synthetic_sync_token_0001")
+    monkeypatch.setenv("ACCOUNT_HISTORY_TARGET_ID", "longbridge/hk")
+    monkeypatch.setenv("ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID", "a" * 64)
+    monkeypatch.setenv("ACCOUNT_HISTORY_ACCOUNT_SCOPE", "HK")
+    monkeypatch.setenv("LONGBRIDGE_OAUTH_TOKEN_GCS_URI", "gs://example-bucket/hk.json")
+
+    monkeypatch.setattr(mod, "_read_gcs_json", lambda _uri: {"access_token": ""})
+    assert mod.main([]) == 1
+
+    monkeypatch.setattr(mod, "_read_gcs_json", lambda _uri: {"access_token": "synthetic-access"})
+    seen_calls: list[dict[str, object]] = []
+
+    class _FakeCtx:
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            pass
+
+        def cash_flow(self, **kwargs: object) -> tuple[dict[str, object], ...]:
+            seen_calls.append(kwargs)
+            return ()
+
+    monkeypatch.setattr(mod, "OAuth2ReadOnlyTradeContext", _FakeCtx)
+    monkeypatch.setattr(mod, "publish_longbridge_external_flows", lambda *_a, **_kw: {"ok": False, "status": "http_503"})
+    assert mod.main([]) == 1
+    assert seen_calls[-1]["size"] == 100 and seen_calls[-1]["max_pages"] == 50
+
+    monkeypatch.setattr(
+        mod,
+        "publish_longbridge_external_flows",
+        lambda *_a, **_kw: {"ok": True, "status": "published", "window_count": 1, "record_count": 0},
+    )
+    assert mod.main([]) == 0

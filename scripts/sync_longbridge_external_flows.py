@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     start_ts = int(datetime(start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc).timestamp())
     end_ts = int(now_dt.timestamp())
 
-    rows = client.cash_flow(start_time=start_ts, end_time=end_ts, size=500, max_pages=20)
+    rows = client.cash_flow(start_time=start_ts, end_time=end_ts, size=100, max_pages=50)
     payload = build_longbridge_external_flow_payload(
         rows,
         target_id=target_id,
