@@ -2715,3 +2715,17 @@ def test_archived_only_publish_failure_returns_structured_result(monkeypatch):
     assert result.publish_status == "unknown"
     assert result.publish_category == "qrs_request_unknown"
     assert SECRET not in repr(result)
+
+
+def test_observation_window_env_override_bounded(monkeypatch):
+    monkeypatch.delenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", raising=False)
+    assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "1080")
+    assert snapshots._observation_window() == timedelta(minutes=1080)
+    # Out-of-bounds or invalid values safely fall back to the default 15-minute window
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "5")
+    assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "99999")
+    assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "bogus")
+    assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW

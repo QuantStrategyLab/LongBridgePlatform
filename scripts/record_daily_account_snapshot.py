@@ -617,9 +617,10 @@ def _observe_archived_snapshot_once(
         _snapshot_diagnostic(diagnostics, phase="store_open")
         client = _storage_client(store)
         deadline = monotonic() + WAIT_SECONDS
+        window = _observation_window()
         dates = {
             (now - timedelta(days=offset)).date() for offset in range(ARCHIVED_LOOKBACK_DAYS)
-        } | {(now - OBSERVATION_WINDOW).date()}
+        } | {(now - window).date()}
         candidates = _list_candidates(
             client,
             config,
@@ -1685,13 +1686,32 @@ def _filename_for(finished: datetime) -> str:
     return finished.astimezone(timezone.utc).strftime("%H%M%S%fZ.json")
 
 
+_MAX_AGE_MINUTES_ENV = "LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES"
+_MIN_SNAPSHOT_MAX_AGE_MINUTES = 15
+_MAX_SNAPSHOT_MAX_AGE_MINUTES = 1440
+
+
+def _observation_window(env: Mapping[str, str] | None = None) -> timedelta:
+    source = os.environ if env is None else env
+    raw = str(source.get(_MAX_AGE_MINUTES_ENV, "") or "").strip()
+    if not raw:
+        return OBSERVATION_WINDOW
+    try:
+        minutes = int(raw)
+    except ValueError:
+        return OBSERVATION_WINDOW
+    if _MIN_SNAPSHOT_MAX_AGE_MINUTES <= minutes <= _MAX_SNAPSHOT_MAX_AGE_MINUTES:
+        return timedelta(minutes=minutes)
+    return OBSERVATION_WINDOW
+
+
 def _is_fresh(record: Mapping[str, Any], now: datetime) -> bool:
     try:
         started = _aware(record.get("observed_started_at"))
     except _Rejected:
         return False
     current = now.astimezone(timezone.utc)
-    return started <= current and started >= current - OBSERVATION_WINDOW
+    return started <= current and started >= current - _observation_window()
 
 
 def _aware(value: object) -> datetime:
