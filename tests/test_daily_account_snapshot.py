@@ -2720,12 +2720,69 @@ def test_archived_only_publish_failure_returns_structured_result(monkeypatch):
 def test_observation_window_env_override_bounded(monkeypatch):
     monkeypatch.delenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", raising=False)
     assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
+    # Inclusive bounds (15 and 1440) and typical 18h (1080) override
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "15")
+    assert snapshots._observation_window() == timedelta(minutes=15)
     monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "1080")
     assert snapshots._observation_window() == timedelta(minutes=1080)
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "1440")
+    assert snapshots._observation_window() == timedelta(minutes=1440)
     # Out-of-bounds or invalid values safely fall back to the default 15-minute window
-    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "5")
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "14")
     assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
-    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "99999")
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "1441")
     assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
     monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "bogus")
     assert snapshots._observation_window() == snapshots.OBSERVATION_WINDOW
+
+
+def test_archived_only_delayed_cross_date_snapshot_accepted_with_override(monkeypatch):
+    # Snapshot taken at 22:15 UTC; delayed heartbeat runs 6h05m later on the next UTC day (04:20 UTC).
+    older_started = datetime(2026, 9, 28, 21, 15, 0, tzinfo=timezone.utc)
+    older_finished = datetime(2026, 9, 28, 21, 15, 2, tzinfo=timezone.utc)
+    newer_started = datetime(2026, 9, 28, 22, 15, 0, tzinfo=timezone.utc)
+    newer_finished = datetime(2026, 9, 28, 22, 15, 2, tzinfo=timezone.utc)
+    delayed_now = datetime(2026, 9, 29, 4, 20, 0, tzinfo=timezone.utc)
+
+    older_rec = _history(older_started, older_finished)
+    newer_rec = _history(newer_started, newer_finished)
+    objs = [_object(older_rec), _object(newer_rec)]
+
+    # Without override (default 15m window), a 6h-old snapshot is rejected as observation_stale.
+    monkeypatch.delenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", raising=False)
+    env_default = _archived_env(monkeypatch)
+    spies_default = _archived_spies(objs)
+    res_default = snapshots.record_daily_account_snapshot(
+        env_default,
+        open_store=spies_default.open_store,
+        session_factory=spies_default.session_factory,
+        http_post=lambda *_args, **_kwargs: (500, b""),
+        now_reader=lambda: delayed_now,
+        monotonic=lambda: 0.0,
+    )
+    assert res_default.status == "error"
+    assert res_default.category == "observation_stale"
+
+    # With LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES=1080 (18h), cross-date candidate discovery succeeds
+    # and selects the newest fresh snapshot (22:15 UTC over 21:15 UTC).
+    monkeypatch.setenv("LONGBRIDGE_SNAPSHOT_MAX_AGE_MINUTES", "1080")
+    env_override = _archived_env(
+        monkeypatch,
+        ACCOUNT_FACTS_SYNC_ENABLED="true",
+        ACCOUNT_FACTS_SYNC_URL=QRS_URL,
+        ACCOUNT_FACTS_SYNC_TOKEN=QRS_TOKEN,
+    )
+    spies_override = _archived_spies(objs)
+
+    res_override = snapshots.record_daily_account_snapshot(
+        env_override,
+        open_store=spies_override.open_store,
+        session_factory=spies_override.session_factory,
+        http_post=spies_override.http_post,
+        now_reader=lambda: delayed_now,
+        monotonic=lambda: 0.0,
+    )
+    assert res_override.status == "recorded"
+    assert res_override.publish_status == "published"
+    assert len(spies_override.posts) == 1
+    assert json.loads(spies_override.posts[0][1]["data"])["observed_started_at"] == newer_rec["observed_started_at"]
