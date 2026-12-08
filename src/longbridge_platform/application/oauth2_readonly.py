@@ -604,6 +604,41 @@ class OAuth2ReadOnlyTradeContext:
             )
         return OAuthStockPositionsResponse(channels=tuple(channels))
 
+    def cash_flow(
+        self,
+        *,
+        start_time: int,
+        end_time: int,
+        size: int = 100,
+        max_pages: int = 5,
+    ) -> tuple[dict[str, Any], ...]:
+        """Read-only GET /v1/asset/cashflow over [start_time, end_time] epoch seconds."""
+        if end_time < start_time:
+            raise ValueError("end_time must be >= start_time")
+        clamped_size = max(1, min(int(size), 1000))
+        clamped_pages = max(1, min(int(max_pages), 10))
+        collected: list[dict[str, Any]] = []
+        for page in range(1, clamped_pages + 1):
+            data = self._get_json(
+                "/v1/asset/cashflow",
+                {
+                    "start_time": int(start_time),
+                    "end_time": int(end_time),
+                    "page": page,
+                    "size": clamped_size,
+                },
+            )
+            rows = data.get("list")
+            if rows is None:
+                break
+            if not isinstance(rows, list):
+                raise LongBridgeOAuthError(UPSTREAM_ERROR)
+            page_items = [dict(r) for r in rows if isinstance(r, Mapping)]
+            collected.extend(page_items)
+            if len(page_items) < clamped_size:
+                break
+        return tuple(collected)
+
     def history_orders(self, *, start_at: datetime, end_at: datetime) -> tuple[OAuthOrder, ...]:
         data = self._get_json(
             "/v1/trade/order/history", {"start_at": int(start_at.timestamp()), "end_at": int(end_at.timestamp())}

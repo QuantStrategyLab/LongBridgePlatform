@@ -1,0 +1,171 @@
+"""Unit tests for LongBridge read-only external cash-flow classifier and sync."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+
+import pytest
+
+from longbridge_platform.application.external_flow_sync import (
+    ACCOUNT_EXTERNAL_FLOW_SCHEMA_VERSION,
+    EXTERNAL_FLOW_SCHEMA_VERSION,
+    LONGBRIDGE_EXTERNAL_FLOW_SOURCE,
+    build_longbridge_external_flow_payload,
+    classify_longbridge_cashflow_row,
+    derive_external_flow_sync_url,
+    publish_longbridge_external_flows,
+)
+
+
+class _FakeResp:
+    def __init__(self, payload: object, status: int = 200) -> None:
+        self.status = status
+        self._raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+
+    def read(self, _limit: int = -1) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _FakeResp:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class _FakeOpener:
+    def __init__(self, response: _FakeResp | Exception) -> None:
+        self.response = response
+        self.requests: list[object] = []
+
+    def open(self, req: object, timeout: float = 15.0) -> _FakeResp:
+        self.requests.append(req)
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+def test_classifier_accepts_only_explicit_external_deposits_and_withdrawals() -> None:
+    # 2026-12-08T00:00:00Z = 1796688000
+    dep = classify_longbridge_cashflow_row(
+        {
+            "transaction_flow_name": "存入资金",
+            "currency": "HKD",
+            "balance": "1700.00",
+            "business_time": "1796688000",
+        },
+        account_scope="HK",
+    )
+    assert dep is not None
+    ccy, rec = dep
+    assert ccy == "HKD"
+    assert rec["type"] == "deposit"
+    assert rec["amount"] == "1700"
+    assert rec["effective_date"] == "2026-12-08"
+    assert len(rec["source_ref"]) == 64
+
+    wd = classify_longbridge_cashflow_row(
+        {
+            "transaction_flow_name": "现金取款",
+            "currency": "USD",
+            "balance": "-378.75",
+            "business_time": "1796688000",
+        },
+        account_scope="HK",
+    )
+    assert wd is not None
+    assert wd[0] == "USD"
+    assert wd[1]["type"] == "withdrawal"
+    assert wd[1]["amount"] == "-378.75"
+
+    # Internal trading, fees, FX conversions, dividends, interest, and sweeps must be excluded
+    for ignored in (
+        {"transaction_flow_name": "货币兑换入账", "currency": "HKD", "balance": "3879.75", "business_time": "1796688000"},
+        {"transaction_flow_name": "货币兑换出账", "currency": "USD", "balance": "-495.91", "business_time": "1796688000"},
+        {"transaction_flow_name": "股票卖出成交", "currency": "USD", "balance": "866.55", "business_time": "1796688000"},
+        {"transaction_flow_name": "股票买入手续费", "currency": "USD", "balance": "-1.31", "business_time": "1796688000"},
+        {"transaction_flow_name": "现金分红", "currency": "USD", "balance": "12.50", "business_time": "1796688000"},
+        {"transaction_flow_name": "融资利息", "currency": "USD", "balance": "-0.68", "business_time": "1796688000"},
+        {"transaction_flow_name": "转入余额通", "currency": "USD", "balance": "-100.00", "business_time": "1796688000"},
+        {"transaction_flow_name": "余额通转出", "currency": "USD", "balance": "100.00", "business_time": "1796688000"},
+        # Sign mismatch must also be rejected
+        {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "-100.00", "business_time": "1796688000"},
+        {"transaction_flow_name": "现金取款", "currency": "HKD", "balance": "100.00", "business_time": "1796688000"},
+    ):
+        assert classify_longbridge_cashflow_row(ignored, account_scope="HK") is None
+
+
+def test_build_payload_groups_by_currency_filters_window_and_deduplicates() -> None:
+    rows = [
+        {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "1700.00", "business_time": "2026-12-02"},
+        # Duplicate identical row must deduplicate cleanly by source_ref
+        {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "1700.00", "business_time": "2026-12-02"},
+        {"transaction_flow_name": "现金取款", "currency": "USD", "balance": "-250.50", "business_time": "2026-12-08"},
+        # Out-of-window row excluded
+        {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "500.00", "business_time": "2026-10-01"},
+    ]
+    payload = build_longbridge_external_flow_payload(
+        rows,
+        target_id="hk-live",
+        source_binding_id="a" * 64,
+        account_scope="hk",
+        period_start="2026-11-10",
+        period_end="2026-12-08",
+    )
+    assert payload["schema_version"] == ACCOUNT_EXTERNAL_FLOW_SCHEMA_VERSION
+    assert payload["account_scope"] == "HK"
+    assert payload["account_selector"] == "HK"
+    ext = payload["externalFlow"]
+    assert ext["schema_version"] == EXTERNAL_FLOW_SCHEMA_VERSION
+    assert [w["currency"] for w in ext["windows"]] == ["HKD", "USD"]
+    assert len(ext["windows"][0]["records"]) == 1
+    assert ext["windows"][0]["source"] == LONGBRIDGE_EXTERNAL_FLOW_SOURCE
+    assert ext["windows"][0]["time_precision"] == "date"
+    assert ext["windows"][1]["records"][0]["type"] == "withdrawal"
+
+    with pytest.raises(ValueError, match="external_flow_window_invalid"):
+        build_longbridge_external_flow_payload(
+            [],
+            target_id="hk-live",
+            source_binding_id="a" * 64,
+            account_scope="HK",
+            period_start="2026-10-01",
+            period_end="2026-12-08",
+        )
+
+
+def test_derive_url_and_publish_handles_success_and_errors() -> None:
+    assert (
+        derive_external_flow_sync_url("https://console.example/api/account-facts/sync")
+        == "https://console.example/api/account-facts/external-flow/sync"
+    )
+    with pytest.raises(ValueError):
+        derive_external_flow_sync_url("http://console.example/api/account-facts/sync")
+
+    payload = build_longbridge_external_flow_payload(
+        [],
+        target_id="hk-live",
+        source_binding_id="a" * 64,
+        account_scope="HK",
+        period_start="2026-12-01",
+        period_end="2026-12-08",
+        default_currency="HKD",
+    )
+    opener = _FakeOpener(_FakeResp({"ok": True, "stored": True, "unchanged": False, "window_count": 1, "record_count": 0}))
+    res = publish_longbridge_external_flows(
+        payload,
+        sync_url="https://console.example/api/account-facts/sync",
+        sync_token="synthetic_sync_token_0001",
+        opener=opener,
+    )
+    assert res["ok"] is True
+    assert res["status"] == "published"
+    assert len(opener.requests) == 1
+
+    err = publish_longbridge_external_flows(
+        payload,
+        sync_url="https://console.example/api/account-facts/sync",
+        sync_token="synthetic_sync_token_0001",
+        opener=_FakeOpener(urllib.error.HTTPError("https://console.example", 503, "down", None, None)),
+    )
+    assert err == {"ok": False, "status": "http_503"}

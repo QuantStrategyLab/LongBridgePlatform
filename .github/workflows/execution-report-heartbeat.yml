@@ -276,6 +276,29 @@ jobs:
               ;;
           esac
 
+      - name: Sync read-only LongBridge external cash flows
+        if: ${{ !cancelled() && env.INSPECT_SG_PROBE_PERMISSIONS != 'true' && contains(fromJSON('["HK","SG"]'), matrix.target.label) && vars.ACCOUNT_FACTS_SYNC_ENABLED == 'true' && (steps.gcp_auth_primary.outcome == 'success' || steps.gcp_auth_retry.outcome == 'success') }}
+        continue-on-error: true
+        env:
+          ACCOUNT_HISTORY_ACCOUNT_SCOPE: ${{ matrix.target.label }}
+          ACCOUNT_HISTORY_TARGET_ID: ${{ vars.ACCOUNT_HISTORY_TARGET_ID || matrix.target.id }}
+          ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID: ${{ secrets.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID }}
+          GOOGLE_CLOUD_PROJECT: ${{ env.GCP_PROJECT_ID }}
+          ACCOUNT_FACTS_SYNC_ENABLED: ${{ vars.ACCOUNT_FACTS_SYNC_ENABLED }}
+          ACCOUNT_FACTS_SYNC_URL: ${{ vars.ACCOUNT_FACTS_SYNC_URL }}
+          ACCOUNT_FACTS_SYNC_TOKEN: ${{ secrets.ACCOUNT_FACTS_SYNC_TOKEN }}
+          SNAPSHOT_SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
+          SNAPSHOT_REGION: ${{ vars.CLOUD_RUN_REGION }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID" ]]; then
+            printf '::add-mask::%s\n' "$ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID"
+          fi
+          gcloud run services describe "${SNAPSHOT_SERVICE}" \
+            --project "${GOOGLE_CLOUD_PROJECT}" --region "${SNAPSHOT_REGION}" \
+            --format=json 2>/dev/null \
+            | uv run --no-sync python scripts/sync_longbridge_external_flows.py --service-json-stdin
+
       - name: Check recent execution report
         if: ${{ !inputs.snapshot_only && env.INSPECT_SG_PROBE_PERMISSIONS != 'true' }}
         run: uv run --no-sync python scripts/with_heartbeat_digest_binding.py heartbeat
