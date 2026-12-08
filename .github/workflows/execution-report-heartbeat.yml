@@ -296,7 +296,7 @@ jobs:
           fi
           gcloud run services describe "${SNAPSHOT_SERVICE}" \
             --project "${GOOGLE_CLOUD_PROJECT}" --region "${SNAPSHOT_REGION}" \
-            --format=json 2>/dev/null \
+            --format=json \
             | uv run --no-sync python scripts/sync_longbridge_external_flows.py --service-json-stdin
 
       - name: Check recent execution report

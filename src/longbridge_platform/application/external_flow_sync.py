@@ -88,6 +88,7 @@ def classify_longbridge_cashflow_row(
     row: Mapping[str, Any],
     *,
     account_scope: str,
+    occurrence_index: int = 0,
 ) -> tuple[str, dict[str, Any]] | None:
     """Classify one LongBridge /v1/asset/cashflow item into (currency, record) or None."""
     if not isinstance(row, Mapping):
@@ -124,9 +125,20 @@ def classify_longbridge_cashflow_row(
     if effective_date is None:
         return None
 
+    # Include any broker-supplied transaction identifier or description, plus a deterministic
+    # per-run occurrence ordinal when two distinct rows share identical timestamp/amount/name.
+    native_id = str(
+        row.get("id")
+        or row.get("transaction_id")
+        or row.get("business_id")
+        or row.get("order_id")
+        or ""
+    ).strip()
+    desc = str(row.get("description") or "").strip()
     amount_text = _format_decimal(amount)
+    identity_tail = f"{native_id}\0{desc}" if native_id else f"{desc}\0occ={occurrence_index}"
     source_ref = hashlib.sha256(
-        f"{LONGBRIDGE_EXTERNAL_FLOW_SOURCE}\0{account_scope.upper()}\0{raw_ts}\0{currency}\0{amount_text}\0{flow_name}".encode("utf-8")
+        f"{LONGBRIDGE_EXTERNAL_FLOW_SOURCE}\0{account_scope.upper()}\0{raw_ts}\0{currency}\0{amount_text}\0{flow_name}\0{identity_tail}".encode("utf-8")
     ).hexdigest()
     return currency, {
         "source_ref": source_ref,
@@ -156,10 +168,22 @@ def build_longbridge_external_flow_payload(
 
     scope = str(account_scope or "").strip().upper()
     by_currency: dict[str, dict[str, dict[str, Any]]] = {}
+    occurrence_counts: dict[tuple[str, str, str, str, str], int] = {}
     for row in rows:
-        classified = classify_longbridge_cashflow_row(row, account_scope=scope)
+        if not isinstance(row, Mapping):
+            continue
+        occ_key = (
+            str(row.get("business_time") or "").strip(),
+            str(row.get("currency") or "").strip().upper(),
+            str(row.get("balance") or "").strip(),
+            str(row.get("transaction_flow_name") or "").strip(),
+            str(row.get("description") or "").strip(),
+        )
+        occ_idx = occurrence_counts.get(occ_key, 0)
+        classified = classify_longbridge_cashflow_row(row, account_scope=scope, occurrence_index=occ_idx)
         if classified is None:
             continue
+        occurrence_counts[occ_key] = occ_idx + 1
         currency, record = classified
         eff_d = date.fromisoformat(record["effective_date"])
         if not (start_d <= eff_d <= end_d):

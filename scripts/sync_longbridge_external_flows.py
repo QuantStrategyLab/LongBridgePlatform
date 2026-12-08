@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     ).strip().upper()
     if not (sync_url and sync_token and target_id and source_binding_id and account_scope):
         print(json.dumps({"ok": False, "status": "missing_sync_config"}))
-        return 0
+        return 1
 
     token_uri = os.environ.get("LONGBRIDGE_OAUTH_TOKEN_GCS_URI", "").strip()
     if not token_uri and args.service_json_stdin:
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     access_token = str(token_doc.get("access_token") or "").strip()
     if not access_token:
         print(json.dumps({"ok": False, "status": "missing_access_token"}))
-        return 0
+        return 1
 
     client = OAuth2ReadOnlyTradeContext(None, pinned_access_token=access_token)
 
@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     start_ts = int(datetime(start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc).timestamp())
     end_ts = int(now_dt.timestamp())
 
-    rows = client.cash_flow(start_time=start_ts, end_time=end_ts, size=100)
+    rows = client.cash_flow(start_time=start_ts, end_time=end_ts, size=500, max_pages=20)
     payload = build_longbridge_external_flow_payload(
         rows,
         target_id=target_id,
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         "window_count": result.get("window_count"),
         "record_count": result.get("record_count"),
     }))
-    return 0
+    return 0 if result.get("ok") is True else 1
 
 
 if __name__ == "__main__":

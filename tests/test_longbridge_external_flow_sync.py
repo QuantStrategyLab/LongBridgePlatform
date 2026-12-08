@@ -95,10 +95,10 @@ def test_classifier_accepts_only_explicit_external_deposits_and_withdrawals() ->
         assert classify_longbridge_cashflow_row(ignored, account_scope="HK") is None
 
 
-def test_build_payload_groups_by_currency_filters_window_and_deduplicates() -> None:
+def test_build_payload_groups_by_currency_filters_window_and_preserves_distinct_same_day_flows() -> None:
     rows = [
         {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "1700.00", "business_time": "2026-12-02"},
-        # Duplicate identical row must deduplicate cleanly by source_ref
+        # Second distinct identical deposit on the same day gets a distinct deterministic source_ref (occ=1)
         {"transaction_flow_name": "存入资金", "currency": "HKD", "balance": "1700.00", "business_time": "2026-12-02"},
         {"transaction_flow_name": "现金取款", "currency": "USD", "balance": "-250.50", "business_time": "2026-12-08"},
         # Out-of-window row excluded
@@ -118,7 +118,18 @@ def test_build_payload_groups_by_currency_filters_window_and_deduplicates() -> N
     ext = payload["externalFlow"]
     assert ext["schema_version"] == EXTERNAL_FLOW_SCHEMA_VERSION
     assert [w["currency"] for w in ext["windows"]] == ["HKD", "USD"]
-    assert len(ext["windows"][0]["records"]) == 1
+    assert len(ext["windows"][0]["records"]) == 2
+    assert len({r["source_ref"] for r in ext["windows"][0]["records"]}) == 2
+    # Repeated builds over the same rows remain 100% deterministic
+    payload_repeat = build_longbridge_external_flow_payload(
+        rows,
+        target_id="hk-live",
+        source_binding_id="a" * 64,
+        account_scope="hk",
+        period_start="2026-11-10",
+        period_end="2026-12-08",
+    )
+    assert payload_repeat == payload
     assert ext["windows"][0]["source"] == LONGBRIDGE_EXTERNAL_FLOW_SOURCE
     assert ext["windows"][0]["time_precision"] == "date"
     assert ext["windows"][1]["records"][0]["type"] == "withdrawal"
@@ -169,3 +180,29 @@ def test_derive_url_and_publish_handles_success_and_errors() -> None:
         opener=_FakeOpener(urllib.error.HTTPError("https://console.example", 503, "down", None, None)),
     )
     assert err == {"ok": False, "status": "http_503"}
+
+
+def test_oauth_cash_flow_pagination_truncation_and_validation() -> None:
+    from longbridge_platform.application.oauth2_readonly import LongBridgeOAuthError, OAuth2ReadOnlyTradeContext
+
+    pages_multi = {
+        1: {"list": [{"id": "1"}, {"id": "2"}]},
+        2: {"list": [{"id": "3"}]},
+    }
+    ctx = OAuth2ReadOnlyTradeContext(None, pinned_access_token="synthetic-tok")
+    ctx._get_json = lambda path, params=None: pages_multi[params["page"]]  # type: ignore[method-assign]
+    rows = ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=5)
+    assert [r["id"] for r in rows] == ["1", "2", "3"]
+
+    # When max_pages is hit on a full page, fail closed with longbridge_cashflow_truncated
+    ctx._get_json = lambda path, params=None: {"list": [{"id": "a"}, {"id": "b"}]}  # type: ignore[method-assign]
+    with pytest.raises(LongBridgeOAuthError, match="longbridge_cashflow_truncated"):
+        ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)
+
+    # Non-list 'list' field or non-mapping item raises upstream error
+    ctx._get_json = lambda path, params=None: {"list": "bad"}  # type: ignore[method-assign]
+    with pytest.raises(LongBridgeOAuthError):
+        ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)
+    ctx._get_json = lambda path, params=None: {"list": ["not-a-dict"]}  # type: ignore[method-assign]
+    with pytest.raises(LongBridgeOAuthError):
+        ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)

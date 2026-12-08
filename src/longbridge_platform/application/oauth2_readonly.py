@@ -36,6 +36,7 @@ REAUTH_REQUIRED = "longbridge_oauth_reauth_required"
 CONCURRENCY_CONFLICT = "longbridge_oauth_concurrency_conflict"
 UPSTREAM_ERROR = "longbridge_oauth_upstream_error"
 SCOPE_NOT_AUTHORIZED = "longbridge_oauth_scope_not_authorized"
+CASHFLOW_TRUNCATED = "longbridge_cashflow_truncated"
 REASON_CODES = frozenset(
     {
         CONFIG_INVALID,
@@ -45,6 +46,7 @@ REASON_CODES = frozenset(
         CONCURRENCY_CONFLICT,
         UPSTREAM_ERROR,
         SCOPE_NOT_AUTHORIZED,
+        CASHFLOW_TRUNCATED,
     }
 )
 _REAUTH_OAUTH_ERRORS = frozenset({"invalid_grant", "invalid_token", "unauthorized_client"})
@@ -610,13 +612,17 @@ class OAuth2ReadOnlyTradeContext:
         start_time: int,
         end_time: int,
         size: int = 100,
-        max_pages: int = 5,
+        max_pages: int = 20,
     ) -> tuple[dict[str, Any], ...]:
-        """Read-only GET /v1/asset/cashflow over [start_time, end_time] epoch seconds."""
+        """Read-only GET /v1/asset/cashflow over [start_time, end_time] epoch seconds.
+
+        Raises LongBridgeOAuthError("longbridge_cashflow_truncated") if max_pages is
+        exhausted while the final page is still full, preventing silent truncation.
+        """
         if end_time < start_time:
             raise ValueError("end_time must be >= start_time")
         clamped_size = max(1, min(int(size), 1000))
-        clamped_pages = max(1, min(int(max_pages), 10))
+        clamped_pages = max(1, min(int(max_pages), 50))
         collected: list[dict[str, Any]] = []
         for page in range(1, clamped_pages + 1):
             data = self._get_json(
@@ -633,11 +639,13 @@ class OAuth2ReadOnlyTradeContext:
                 break
             if not isinstance(rows, list):
                 raise LongBridgeOAuthError(UPSTREAM_ERROR)
-            page_items = [dict(r) for r in rows if isinstance(r, Mapping)]
-            collected.extend(page_items)
-            if len(page_items) < clamped_size:
-                break
-        return tuple(collected)
+            for item in rows:
+                if not isinstance(item, Mapping):
+                    raise LongBridgeOAuthError(UPSTREAM_ERROR)
+                collected.append(dict(item))
+            if len(rows) < clamped_size:
+                return tuple(collected)
+        raise LongBridgeOAuthError(CASHFLOW_TRUNCATED)
 
     def history_orders(self, *, start_at: datetime, end_at: datetime) -> tuple[OAuthOrder, ...]:
         data = self._get_json(
