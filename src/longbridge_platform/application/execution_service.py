@@ -664,12 +664,18 @@ def _execute_rebalance_cycle_impl(
             # Dry-run verification reports need this axis proof; live heartbeat/
             # trade notifications stay unchanged (console diagnostic above still fires).
             note_logs.append(gate_diagnostic_message)
-        attention_counts = maybe_publish_attention_for_admission(
-            admission,
-            portfolio=portfolio,
-            execution=execution,
-            snapshot=account_new_risk_cycle_snapshot,
-        )
+        if dry_run_only:
+            attention_counts = {"sent": 0, "skipped": 1, "failed": 0}
+        else:
+            from datetime import datetime, timezone
+
+            attention_counts = maybe_publish_attention_for_admission(
+                admission,
+                portfolio=portfolio,
+                execution=execution,
+                snapshot=account_new_risk_cycle_snapshot,
+                occurred_at=datetime.now(timezone.utc).isoformat(),
+            )
         account_new_risk_initial_attention_notified = bool(
             account_new_risk_buy_blocked
             and (

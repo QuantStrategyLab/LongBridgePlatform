@@ -683,8 +683,8 @@ def heartbeat_observation(*, now, report=None, recovery_at=None, env=None):
         raise
 
 
-def publish_attention(decision, *, recover, telegram_sender=None):
-    from quant_platform_kit.risk.attention import render_attention_compact
+def publish_attention(decision, *, recover, telegram_sender=None, guard_reason_codes=(), occurred_at=None, run_url=None):
+    from quant_platform_kit.risk import attention as shared_attention
     from quant_platform_kit.risk.attention_notify import _default_telegram_sender
     from .display_names import display_name
     try:
@@ -696,12 +696,21 @@ def publish_attention(decision, *, recover, telegram_sender=None):
         identity, _ = target_binding()
         locale = os.environ.get("QSL_NOTIFY_LANG") or os.environ.get("NOTIFY_LANG") or "zh"
         english = str(locale).lower().startswith("en")
-        text = render_attention_compact(locale=locale,
-            platform=display_name("platforms", identity["platform_id"], locale, fallback="Platform" if english else "平台"),
-            account_alias=display_name("accounts", identity["opaque_account_uid"], locale, platform=identity["platform_id"],
-                                       fallback="Account" if english else "账户"),
-            strategy_profile=display_name("strategies", identity["strategy_profile"], locale,
-                                          fallback="Unnamed strategy" if english else "未命名策略"), decision=decision)
+        renderer = getattr(shared_attention, "render_attention_notification", shared_attention.render_attention_compact)
+        kwargs = {
+            "locale": locale,
+            "platform": display_name("platforms", identity["platform_id"], locale, fallback="Platform" if english else "平台"),
+            "account_alias": display_name("accounts", identity["opaque_account_uid"], locale, platform=identity["platform_id"],
+                                          fallback="Account" if english else "账户"),
+            "strategy_profile": display_name("strategies", identity["strategy_profile"], locale,
+                                             fallback="Unnamed strategy" if english else "未命名策略"),
+            "decision": decision,
+        }
+        if renderer is getattr(shared_attention, "render_attention_notification", None):
+            kwargs["guard_reason_codes"] = tuple(guard_reason_codes or ())
+            kwargs["occurred_at"] = occurred_at
+            kwargs["run_url"] = run_url
+        text = renderer(**kwargs)
         sender = telegram_sender or _default_telegram_sender
         outcome = dispatch_immediate(lambda: bool(sender(text=text, alert_key=event.incident_reason)),
             kind="risk_escalation", incident=event.incident_reason, state=decision.level.value,

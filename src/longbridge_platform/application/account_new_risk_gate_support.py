@@ -692,7 +692,7 @@ def _resolve_attention_account_alias(
             ("account_alias", "account_hash", "account_id", "account"),
             require_str=False,
         )
-        or _first_env_nonempty("LONGBRIDGE_ACCOUNT_ID", "ACCOUNT_ALIAS")
+        or _first_env_nonempty("LONGBRIDGE_ACCOUNT_ID", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY")
     )
     if not text:
         return "unknown"
@@ -705,6 +705,8 @@ def maybe_publish_attention_for_admission(
     portfolio: Mapping[str, Any],
     execution: Mapping[str, Any] | None = None,
     snapshot: InjectedReconciliationSnapshot | None = None,
+    occurred_at: Any | None = None,
+    run_url: str | None = None,
     telegram_sender: Any | None = None,
     log_message: Any = print,
 ) -> Mapping[str, int]:
@@ -752,9 +754,16 @@ def maybe_publish_attention_for_admission(
         except TypeError:
             return log_message(message)
 
+    effective_occurred_at = occurred_at
+    if effective_occurred_at is None and execution is not None:
+        effective_occurred_at = execution.get("started_at") or execution.get("occurred_at")
+
     from longbridge_platform.notifications.unified import enabled as unified_enabled, publish_attention
     if unified_enabled():
         counts = publish_attention(decision, telegram_sender=telegram_sender,
+            guard_reason_codes=reasons,
+            occurred_at=effective_occurred_at,
+            run_url=run_url,
             recover=(not prohibited and not operational_uncertain and snapshot is not None
                      and str(snapshot.observation_status) == "COMPLETE"
                      and str(snapshot.reconciliation_status) == "VERIFIED"))
@@ -767,6 +776,9 @@ def maybe_publish_attention_for_admission(
         platform=_ATTENTION_PLATFORM,
         account_alias=_resolve_attention_account_alias(portfolio, execution),
         strategy_profile=profile,
+        guard_reason_codes=reasons,
+        occurred_at=effective_occurred_at,
+        run_url=run_url,
         previous_level=None,
         already_sent_keys=list(_attention_sent_keys),
         record_sent_key=_attention_sent_keys.add,
