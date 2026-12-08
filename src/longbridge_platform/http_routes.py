@@ -187,6 +187,24 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
     if not validation_only and (not force_run) and (not getattr(main.RUNTIME_SETTINGS, 'runtime_target_enabled', True)):
         print(f'[{main.datetime.now()}] Runtime target disabled; skip strategy execution.', flush=True)
         return True
+    if not validation_only:
+        from longbridge_platform.application.runtime_control_client import apply_runtime_control_gate
+
+        account_key = str(getattr(main.RUNTIME_SETTINGS, 'account_region', '') or '').strip().lower()
+        _clamped, control_decision = apply_runtime_control_gate(
+            False,
+            platform='longbridge',
+            account=account_key,
+            env=main.os.environ,
+        )
+        if control_decision is not None and control_decision.configured and (not control_decision.trading_enabled):
+            print(
+                f'[{main.datetime.now()}] Console runtime control paused '
+                f'(reason={control_decision.reason}, role={control_decision.observation_role}); '
+                f'skip live execution.',
+                flush=True,
+            )
+            return True
     composer = main.build_composer(dry_run_only_override=True if validation_only else None)
     observation = main.validation_cycle_observation.current() if validation_only else None
     if observation is not None:

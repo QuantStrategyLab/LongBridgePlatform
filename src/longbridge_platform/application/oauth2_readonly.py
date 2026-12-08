@@ -626,6 +626,7 @@ class OAuth2ReadOnlyTradeContext:
         clamped_size = max(1, min(int(size), 1000))
         clamped_pages = max(1, min(int(max_pages), 50))
         collected: list[dict[str, Any]] = []
+        prev_page_rows: list[dict[str, Any]] | None = None
         for page in range(1, clamped_pages + 1):
             data = self._get_json(
                 "/v1/asset/cashflow",
@@ -643,10 +644,20 @@ class OAuth2ReadOnlyTradeContext:
                 raise LongBridgeOAuthError(UPSTREAM_ERROR)
             if not rows:
                 return tuple(collected)
+            page_rows: list[dict[str, Any]] = []
             for item in rows:
                 if not isinstance(item, Mapping):
                     raise LongBridgeOAuthError(UPSTREAM_ERROR)
-                collected.append(dict(item))
+                page_rows.append(dict(item))
+            if prev_page_rows is not None and page_rows == prev_page_rows:
+                # Live LongBridge /v1/asset/cashflow ignores page/size when all rows fit in one
+                # response and repeats page 1 verbatim on page 2. Stop without duplicating rows,
+                # while still failing closed if the response hits LongPort's 10,000-row ceiling.
+                if len(page_rows) >= 10000:
+                    raise LongBridgeOAuthError(CASHFLOW_TRUNCATED)
+                return tuple(collected)
+            collected.extend(page_rows)
+            prev_page_rows = page_rows
         raise LongBridgeOAuthError(CASHFLOW_TRUNCATED)
 
     def history_orders(self, *, start_at: datetime, end_at: datetime) -> tuple[OAuthOrder, ...]:
