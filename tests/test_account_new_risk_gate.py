@@ -1659,6 +1659,207 @@ class Fuse2SharedReadbackTests(unittest.TestCase):
                         NewRiskDisposition.ALLOW_NEW_RISK,
                     )
 
+    def test_attention_notify_forwards_reasons_occurred_at_control_key_and_dry_run_policy(self) -> None:
+        from types import SimpleNamespace
+        from quant_platform_kit.risk import attention as shared_attention
+        from longbridge_platform.application import account_new_risk_gate_support as gate
+        from longbridge_platform.notifications import unified
+
+        gate.reset_attention_sent_keys_for_tests()
+        sent_texts: list[str] = []
+        halt_portfolio = {
+            "strategy_profile": "soxl_soxx_trend_income",
+            "total_equity": 1000.0,
+            "peak_equity_usd": 1000.0,
+            "account_new_risk_snapshot": {"production_drift_status": "critical"},
+        }
+        halt_admission = gate.evaluate_portfolio_new_risk_admission(halt_portfolio)
+        env = {
+            "QSL_NOTIFY_LANG": "zh",
+            "LONGBRIDGE_UNIFIED_NOTIFICATION_ENABLED": "false",
+            "LONGBRIDGE_ACCOUNT_ID": "",
+            "ACCOUNT_ALIAS": "",
+            "RUNTIME_CONTROL_ACCOUNT_KEY": "live-syn03",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            counts = gate.maybe_publish_attention_for_admission(
+                halt_admission,
+                portfolio=halt_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                telegram_sender=lambda *, text, **_kw: sent_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+        self.assertEqual(counts.get("sent"), 1)
+        self.assertEqual(len(sent_texts), 1)
+        body = sent_texts[0]
+        self.assertIn("••03", body)
+        self.assertIn("2026-12-09 04:45:00 SGT", body)
+        self.assertNotIn("账户未知", body)
+        self.assertNotIn("运行时间：未知", body)
+        self.assertNotIn("调用方未提供具体原因码", body)
+        self.assertIn("PRODUCTION_DRIFT_CRITICAL", body)
+
+        # Unified path forwards guard_reason_codes + occurred_at to render_attention_notification
+        gate.reset_attention_sent_keys_for_tests()
+        unified_texts: list[str] = []
+        unified_env = {**env, "LONGBRIDGE_UNIFIED_NOTIFICATION_ENABLED": "true"}
+        fake_identity = {
+            "platform_id": "longbridge",
+            "opaque_account_uid": "lb-syn-hk",
+            "strategy_profile": "soxl_soxx_trend_income",
+        }
+        with (
+            patch.dict(os.environ, unified_env, clear=False),
+            patch.object(unified, "make_event", return_value=SimpleNamespace(incident_reason="new_risk_attention:test")),
+            patch.object(unified, "target_binding", return_value=(fake_identity, {})),
+            patch.object(unified, "dispatch_immediate", side_effect=lambda fn, **_kw: fn()),
+        ):
+            u_counts = gate.maybe_publish_attention_for_admission(
+                halt_admission,
+                portfolio=halt_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                telegram_sender=lambda *, text, **_kw: unified_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+            self.assertEqual(u_counts.get("sent"), 1)
+            self.assertEqual(len(unified_texts), 1)
+            self.assertIn("2026-12-09 04:45:00 SGT", unified_texts[0])
+            self.assertIn("PRODUCTION_DRIFT_CRITICAL", unified_texts[0])
+
+            # Fallback when render_attention_notification is absent on an older QPK pin
+            fallback_texts: list[str] = []
+            with patch.object(shared_attention, "render_attention_notification", None):
+                fb_counts = gate.maybe_publish_attention_for_admission(
+                    halt_admission,
+                    portfolio=halt_portfolio,
+                    snapshot=gate.build_snapshot_from_portfolio(halt_portfolio),
+                    occurred_at="2026-12-08T20:45:00+00:00",
+                    telegram_sender=lambda *, text, **_kw: fallback_texts.append(text) or True,
+                    log_message=lambda *_a, **_k: None,
+                )
+            self.assertEqual(fb_counts.get("sent"), 1)
+            self.assertEqual(len(fallback_texts), 1)
+
+        # Dry-run suppresses routine ACTION pages while still paging HALT emergencies
+        gate.reset_attention_sent_keys_for_tests()
+        action_portfolio = {
+            "strategy_profile": "soxl_soxx_trend_income",
+            "total_equity": 1000.0,
+            "peak_equity_usd": 1000.0,
+            "account_new_risk_snapshot": {"production_drift_status": "review"},
+        }
+        action_admission = gate.evaluate_portfolio_new_risk_admission(action_portfolio)
+        dry_run_texts: list[str] = []
+        with patch.dict(os.environ, env, clear=False):
+            action_counts = gate.maybe_publish_attention_for_admission(
+                action_admission,
+                portfolio=action_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(action_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                dry_run_only=True,
+                telegram_sender=lambda *, text, **_kw: dry_run_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+            self.assertEqual(action_counts, {"sent": 0, "skipped": 1, "failed": 0})
+            self.assertFalse(gate.last_attention_delivery_confirmed())
+            self.assertEqual(dry_run_texts, [])
+
+            halt_dry_run_portfolio = {
+                "strategy_profile": "soxl_soxx_trend_income",
+                "total_equity": 1000.0,
+                "peak_equity_usd": 1000.0,
+                "unknown_pending_orders": True,
+            }
+            halt_dry_run_admission = gate.evaluate_portfolio_new_risk_admission(halt_dry_run_portfolio)
+            halt_counts = gate.maybe_publish_attention_for_admission(
+                halt_dry_run_admission,
+                portfolio=halt_dry_run_portfolio,
+                snapshot=gate.build_snapshot_from_portfolio(halt_dry_run_portfolio),
+                occurred_at="2026-12-08T20:45:00+00:00",
+                dry_run_only=True,
+                telegram_sender=lambda *, text, **_kw: dry_run_texts.append(text) or True,
+                log_message=lambda *_a, **_k: None,
+            )
+            self.assertEqual(halt_counts.get("sent"), 1)
+            self.assertTrue(gate.last_attention_delivery_confirmed())
+            self.assertEqual(len(dry_run_texts), 1)
+            self.assertIn("CIRCUIT_BREAKER_OPEN", dry_run_texts[0])
+
+        # execute_rebalance_cycle forwards dry_run_only and UTC ISO occurred_at
+        called: list[dict[str, object]] = []
+        plan = {
+            "strategy_profile": "soxl_soxx_trend_income",
+            "allocation": {
+                "target_mode": "value",
+                "strategy_symbols": ("SOXL",),
+                "risk_symbols": ("SOXL",),
+                "income_symbols": (),
+                "safe_haven_symbols": (),
+                "targets": {"SOXL": 400.0},
+            },
+            "portfolio": {
+                "strategy_symbols": ("SOXL",),
+                "portfolio_rows": (("SOXL",),),
+                "market_values": {"SOXL": 0.0},
+                "quantities": {"SOXL": 0},
+                "sellable_quantities": {"SOXL": 0},
+                "total_equity": 50_000.0,
+                "total_strategy_equity": 50_000.0,
+                "liquid_cash": 500.0,
+                "cash_sweep_symbol": None,
+                "cash_by_currency": {},
+                "account_new_risk_snapshot": {
+                    "observation_status": "COMPLETE",
+                    "reconciliation_status": "VERIFIED",
+                    "circuit_breaker_state": "CLOSED",
+                    "production_drift_status": "review",
+                },
+            },
+            "execution": {
+                "risk_gate": "APPROVE",
+                "risk_flags": ("risk_gate:passed",),
+                "current_min_trade": 10.0,
+                "trade_threshold_value": 10.0,
+                "investable_cash": 500.0,
+                "signal_date": "2026-04-21",
+                "effective_date": "2026-04-21",
+            },
+        }
+        with patch(
+            "longbridge_platform.application.execution_service.maybe_publish_attention_for_admission",
+            side_effect=lambda *a, **kw: called.append(kw) or {"sent": 0, "skipped": 1, "failed": 0},
+        ):
+            for flag in (True, False):
+                execute_rebalance_cycle(
+                    trade_context=object(),
+                    plan=plan,
+                    portfolio=dict(plan["portfolio"]),
+                    execution=dict(plan["execution"]),
+                    allocation=dict(plan["allocation"]),
+                    fetch_replanned_state=lambda: (plan, plan["portfolio"], plan["execution"], plan["allocation"]),
+                    market_data_port=CallableMarketDataPort(
+                        quote_loader=lambda symbol: QuoteSnapshot(symbol=symbol, as_of="2026-08-24", last_price=100.0)
+                    ),
+                    estimate_max_purchase_quantity=lambda *_args, **_kwargs: 5,
+                    execution_port=CallableExecutionPort(
+                        lambda order: ExecutionReport(symbol=order.symbol, side=order.side, quantity=order.quantity, status="submitted")
+                    ),
+                    notify_issue=lambda _title, _detail: None,
+                    translator=build_translator("en"),
+                    with_prefix=lambda message: message,
+                    limit_sell_discount=0.995,
+                    limit_buy_premium=1.0,
+                    dry_run_only=flag,
+                )
+        self.assertEqual(len(called), 2)
+        self.assertIs(called[0]["dry_run_only"], True)
+        self.assertIs(called[1]["dry_run_only"], False)
+        for call_kw in called:
+            self.assertIsInstance(call_kw.get("occurred_at"), str)
+            self.assertIn("T", str(call_kw["occurred_at"]))
+
 
 if __name__ == "__main__":
     unittest.main()
