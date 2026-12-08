@@ -207,8 +207,27 @@ def test_oauth_cash_flow_pagination_truncation_and_validation() -> None:
     ctx._get_json = lambda path, params=None: {}  # type: ignore[method-assign]
     assert ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5) == ()
 
-    # When max_pages non-empty pages are exhausted without an empty page, fail closed
-    ctx._get_json = lambda path, params=None: {"list": [{"id": "a"}, {"id": "b"}]}  # type: ignore[method-assign]
+    # Live LongBridge /v1/asset/cashflow ignores page/size when all rows fit and repeats page 1 on page 2
+    repeated_calls = 0
+
+    def _repeated_page(_path: str, params: dict | None = None) -> dict:
+        nonlocal repeated_calls
+        repeated_calls += 1
+        return {"list": [{"id": "x1"}, {"id": "x2"}]}
+
+    ctx._get_json = _repeated_page  # type: ignore[method-assign]
+    rows_repeated = ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5)
+    assert [r["id"] for r in rows_repeated] == ["x1", "x2"]
+    assert repeated_calls == 2
+
+    # Repeated page at LongPort's 10,000-row ceiling still fails closed as truncated
+    big_page = [{"id": str(i)} for i in range(10000)]
+    ctx._get_json = lambda path, params=None: {"list": big_page}  # type: ignore[method-assign]
+    with pytest.raises(LongBridgeOAuthError, match="longbridge_cashflow_truncated"):
+        ctx.cash_flow(start_time=100, end_time=200, size=100, max_pages=5)
+
+    # When max_pages distinct non-empty pages are exhausted without an empty page, fail closed
+    ctx._get_json = lambda path, params=None: {"list": [{"id": f"p{params['page']}-a"}]}  # type: ignore[method-assign]
     with pytest.raises(LongBridgeOAuthError, match="longbridge_cashflow_truncated"):
         ctx.cash_flow(start_time=100, end_time=200, size=2, max_pages=2)
 
