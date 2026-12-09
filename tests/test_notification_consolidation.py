@@ -381,12 +381,66 @@ def test_partial_candidate_conflict_keeps_earlier_alert_and_unknown_counts():
     assert payload["runs"][0]["status"] == "alert" and payload["runs"][0]["order_count"] is None
 
 
-def test_snapshot_matches_the_pinned_qpk_contract():
-    import hashlib
-    from longbridge_platform.notifications.digest_snapshot import UNIFIED_CONTRACT_SHA256, UNIFIED_CONTRACT_QPK_SHA
-    path = Path(__file__).parents[1] / "src" / "longbridge_platform" / "notifications" / "digest_snapshot" / "unified_contract.py"
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == UNIFIED_CONTRACT_SHA256
-    assert UNIFIED_CONTRACT_QPK_SHA == "2b04882058666ebc81d1650d93fa2105ec4ba3d8"
+def test_digest_snapshot_modules_delegate_to_the_pinned_qpk_contract():
+    from longbridge_platform.notifications.digest_snapshot import (
+        UNIFIED_CONTRACT_QPK_SHA,
+        digest_archive,
+        digest_candidates,
+        digest_routing,
+        unified_contract,
+    )
+    from quant_platform_kit.notifications import digest_archive as qpk_archive
+    from quant_platform_kit.notifications import digest_candidates as qpk_candidates
+    from quant_platform_kit.notifications import digest_routing as qpk_routing
+    from quant_platform_kit.notifications import unified_contract as qpk_contract
+
+    assert UNIFIED_CONTRACT_QPK_SHA == "0a5a47d1d746e4018f0c313f64459a22357ee26a"
+    for module, qpk_module in (
+        (unified_contract, qpk_contract),
+        (digest_routing, qpk_routing),
+        (digest_archive, qpk_archive),
+        (digest_candidates, qpk_candidates),
+    ):
+        for name in module.__all__:
+            assert getattr(module, name) is getattr(qpk_module, name), (module.__name__, name)
+
+
+def test_ordered_marker_store_delegates_to_qpk():
+    from quant_platform_kit.notifications.ordered_store import OrderedMarkerStore, StaleObservation
+
+    assert issubclass(unified._OrderedStore, OrderedMarkerStore)
+    assert unified._StaleObservation is StaleObservation
+    assert issubclass(unified._StaleObservation, RuntimeError)
+
+
+def test_ordered_marker_store_advance_is_a_noop_for_an_empty_marker():
+    ordered = unified._OrderedStore(MemoryStore(), "2026-10-16T20:00:00Z")
+    assert ordered.read("marker") == (None, None)
+    ordered.advance("marker")
+    assert ordered.store.backing == {}
+
+
+def test_ordered_marker_store_advance_writes_a_missing_stamp_once():
+    class EmptyDictStore(MemoryStore):
+        def read(self, key):
+            return None, {}
+
+    store = EmptyDictStore()
+    ordered = unified._OrderedStore(store, "2026-10-16T20:00:00Z")
+    ordered.advance("marker")
+    assert store.backing == {}
+
+    store = MemoryStore()
+    store.compare_and_set("marker", None, {"active": True})
+    ordered = unified._OrderedStore(store, "2026-10-16T20:00:00Z")
+    ordered.advance("marker")
+    version, value = store.read("marker")
+    assert version == 2 and value == {
+        "active": True,
+        "observed_at": "2026-10-16T20:00:00+00:00",
+    }
+    ordered.advance("marker")
+    assert store.read("marker") == (version, value)
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
@@ -805,3 +859,106 @@ def test_market_closed_not_run_is_not_alert():
     unified.persist_archived_report(report, env=env, store=store)
     row = next(iter(store.backing.values()))[1]['runs'][0]
     assert row['status'] == 'ok' and row['reason_code'] == 'market_closed'
+
+
+def _control_paused_report(env, run_id, *, role='paused'):
+    report = source_report(env, run_id)
+    report.update(
+        status='ok',
+        dry_run=True,
+        runtime_control={
+            'ok': True,
+            'found': True,
+            'observation_role': role,
+            'trading_enabled': False,
+            'reason': f'control_plane_{role}',
+        },
+    )
+    return report
+
+
+def test_actual_run_supersedes_paused_placeholder_while_preserving_alert_not_run():
+    env = binding_env('sg', 'SG', False)
+    candidate, ledger = MemoryStore(), MemoryStore()
+
+    paused_report = _control_paused_report(env, 'paused-run-1', role='snapshot_only')
+    unified.persist_archived_report(paused_report, env=env, store=candidate, state_store=ledger)
+
+    alert_skip = source_report(env, 'alert-skip-1')
+    alert_skip.update(status='skipped', diagnostics={'skip_reason': 'fractional_share_execution_unsupported'})
+    unified.persist_archived_report(alert_skip, env=env, store=candidate, state_store=ledger)
+
+    before_rows = next(iter(candidate.backing.values()))[1]['runs']
+    assert {row['reason_code'] for row in before_rows} == {'paused', 'fractional_share_execution_unsupported'}
+
+    actual_report = source_report(env, 'actual-run-1')
+    actual_report['summary'] = {
+        'notification_digest': {
+            'schema_version': 'qsl.notification_cycle.v1',
+            'dry_run': False,
+            'order_count': 1,
+            'fill_count': 1,
+        }
+    }
+    unified.persist_archived_report(actual_report, env=env, store=candidate, state_store=ledger)
+
+    after_rows = next(iter(candidate.backing.values()))[1]['runs']
+    assert all(row.get('reason_code') != 'paused' for row in after_rows)
+    by_run = {row['source_run_id']: row for row in after_rows}
+    assert set(by_run) == {'actual-run-1', 'alert-skip-1'}
+    assert by_run['actual-run-1']['actually_ran'] is True
+    assert by_run['actual-run-1']['order_count'] == 1
+    assert by_run['actual-run-1']['fill_count'] == 1
+    assert by_run['alert-skip-1']['actually_ran'] is False
+    assert by_run['alert-skip-1']['status'] == 'alert'
+    assert by_run['alert-skip-1']['reason_code'] == 'fractional_share_execution_unsupported'
+
+
+def test_non_execution_conflict_guard_blocks_same_run_and_disabled_paused_receipt():
+    env = binding_env('sg', 'SG', False)
+    store = MemoryStore()
+
+    paused_report = _control_paused_report(env, 'paused-run-conflict', role='paused')
+    unified.persist_archived_report(paused_report, env=env, store=store)
+    contradictory = source_report(env, 'paused-run-conflict')
+    with pytest.raises(ValueError, match='candidate_non_execution_conflict'):
+        unified.persist_archived_report(contradictory, env=env, store=store)
+
+    disabled_env = binding_env('sg', 'SG', False)
+    disabled_env['RUNTIME_TARGET_ENABLED'] = 'false'
+    disabled_env['LONGBRIDGE_EMIT_PAUSED_RECEIPT'] = 'true'
+    target = json.loads(disabled_env['RUNTIME_TARGET_JSON'])
+    target['runtime_target_enabled'] = False
+    disabled_env['RUNTIME_TARGET_JSON'] = json.dumps(target)
+    disabled_store = MemoryStore()
+    unified.emit_archived(
+        disabled_env,
+        now=dt.datetime(2026, 10, 17, 0, tzinfo=dt.timezone.utc),
+        store=disabled_store,
+    )
+    actual_event = unified.make_event(
+        'routine_cycle', env=env, report=source_report(env, 'real-after-disabled'), order_count=0, fill_count=0
+    ).to_candidate()
+    with pytest.raises(ValueError, match='candidate_non_execution_conflict'):
+        unified.persist_candidate(actual_event, env=env, store=disabled_store)
+
+
+def test_control_paused_saved_event_rejects_counts_or_incident():
+    env = binding_env('sg', 'SG', False)
+    for field, value in (
+        ('order_count', 1),
+        ('incident_reason', 'runtime_failure'),
+        ('event_kind', 'real_error'),
+    ):
+        report = _control_paused_report(env, f'paused-saved-{field}', role='paused')
+        saved = unified.make_event('routine_cycle', env=env, report=report).to_candidate()
+        saved[field] = value
+        report['summary'] = {
+            'notification_digest': {
+                'schema_version': 'qsl.notification_cycle.v1',
+                'dry_run': True,
+                'event': saved,
+            }
+        }
+        with pytest.raises(ValueError, match='notification_archived_event_mismatch'):
+            unified.persist_archived_report(report, env=env, store=MemoryStore())

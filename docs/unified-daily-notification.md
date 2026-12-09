@@ -16,12 +16,15 @@ The scheduled archive exporter uses the existing protected bindings for every
 flag setting. This source change alone does not establish runtime deployment,
 candidate availability or notification delivery.
 
-QPK source reference: `2b04882058666ebc81d1650d93fa2105ec4ba3d8` (notification modules only).
+QPK source reference: `0a5a47d1d746e4018f0c313f64459a22357ee26a` (notification modules only).
 
-The notification-only QPK source snapshot in `src/longbridge_platform/notifications/digest_snapshot/` avoids an
-unrelated trading dependency upgrade. Keep these four modules byte-identical
-to the reviewed QPK notification modules. Existing QPK/strategy pins, order
-execution, funding, risk, account enablement and durable report writes are unchanged.
+The four modules in `src/longbridge_platform/notifications/digest_snapshot/`
+(`unified_contract.py`, `digest_routing.py`, `digest_archive.py`, and
+`digest_candidates.py`) are thin re-exports of the pinned QPK implementation,
+not vendored copies. The `pyproject.toml` / `uv.lock` pin selects the reviewed
+source, so update that pin rather than copying files. Existing QPK/strategy
+pins, order execution, funding, risk, account enablement and durable report
+writes are unchanged.
 
 Before enabling routing, validate the exact active target's private archived
 report, candidate store and QRS receiver. Existing cloud monitor wiring uses
