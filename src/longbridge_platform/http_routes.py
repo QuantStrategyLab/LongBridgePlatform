@@ -187,8 +187,13 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
     if not validation_only and (not force_run) and (not getattr(main.RUNTIME_SETTINGS, 'runtime_target_enabled', True)):
         print(f'[{main.datetime.now()}] Runtime target disabled; skip strategy execution.', flush=True)
         return True
+    pause_requested = False
+    control_decision = None
     if not validation_only:
-        from longbridge_platform.application.runtime_control_client import apply_runtime_control_gate
+        from longbridge_platform.application.runtime_control_client import (
+            apply_runtime_control_gate,
+            is_explicit_control_plane_pause,
+        )
 
         account_key = str(getattr(main.RUNTIME_SETTINGS, 'account_region', '') or '').strip().lower()
         _clamped, control_decision = apply_runtime_control_gate(
@@ -197,7 +202,17 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
             account=account_key,
             env=main.os.environ,
         )
-        if control_decision is not None and control_decision.configured and (not control_decision.trading_enabled):
+        pause_requested = is_explicit_control_plane_pause(control_decision)
+        if pause_requested:
+            print(
+                f'[{main.datetime.now()}] Console runtime control paused '
+                f'(reason={control_decision.reason}, role={control_decision.observation_role}); '
+                f'queue no-op report and skip live execution.',
+                flush=True,
+            )
+        elif control_decision is not None and control_decision.configured and (not control_decision.trading_enabled):
+            # Fail-closed and unclassified non-trading states keep the existing
+            # silent short-circuit; only an explicit Console pause records a run.
             print(
                 f'[{main.datetime.now()}] Console runtime control paused '
                 f'(reason={control_decision.reason}, role={control_decision.observation_role}); '
@@ -205,23 +220,61 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
                 flush=True,
             )
             return True
-    composer = main.build_composer(dry_run_only_override=True if validation_only else None)
+    dry_run_only_override = True if validation_only else None
+    composer = main.build_composer(dry_run_only_override=dry_run_only_override)
     observation = main.validation_cycle_observation.current() if validation_only else None
     if observation is not None:
         composer = main.validation_cycle_observation.instrument_composer(composer, observation)
     reporting_adapters = composer.build_reporting_adapters()
     log_context, report = reporting_adapters.start_run()
     notification_delivery_events: list[dict] = []
+    notification_adapters = None
+    rebalance_runtime = None
+    failure_phase = 'reporting'
+    pause_no_op = pause_requested and dry_run_only_override is None
+    if not pause_no_op:
+        # Keep adapter initialization outside the cycle boundary: an init
+        # failure must reach the route handler and its runtime-error alert.
+        try:
+            notification_adapters = composer.build_notification_adapters(delivery_events=notification_delivery_events)
+        except TypeError as exc:
+            if 'delivery_events' not in str(exc):
+                raise
+            notification_adapters = composer.build_notification_adapters()
     try:
-        notification_adapters = composer.build_notification_adapters(delivery_events=notification_delivery_events)
-    except TypeError as exc:
-        if 'delivery_events' not in str(exc):
-            raise
-        notification_adapters = composer.build_notification_adapters()
-    strategy_plugin_signals, strategy_plugin_error = composer.load_strategy_plugin_signals(getattr(main.RUNTIME_SETTINGS, 'strategy_plugin_mounts_json', None))
-    composer.attach_strategy_plugin_report(report, signals=strategy_plugin_signals, error=strategy_plugin_error)
-    failure_phase = 'market_hours'
-    try:
+        if pause_no_op:
+            failure_phase = 'reporting'
+            # A Console pause is an explicit clamp to dry-run. QPK identifies
+            # it as a canonical non-run from dry_run=True plus runtime_control.
+            report['dry_run'] = True
+            _, notification_digest = main.unified_notifications.cycle_facts(None, dry_run=True)
+            report.setdefault('summary', {})['notification_digest'] = notification_digest
+            main.finalize_runtime_report(
+                report,
+                status='ok',
+                summary={
+                    'execution_status': 'no_op',
+                    'no_op_reason': 'control_plane_paused',
+                    'broker_submission_done': False,
+                    'orders_submitted': 0,
+                },
+                diagnostics={
+                    'runtime_control': control_decision.to_diagnostics(),
+                    'skip_reason': 'control_plane_paused',
+                },
+            )
+            reporting_adapters.log_event(
+                log_context,
+                'strategy_cycle_paused',
+                message='Strategy execution paused by Console control plane',
+                execution_status='no_op',
+                no_op_reason='control_plane_paused',
+                skip_reason='control_plane_paused',
+            )
+            return True
+        strategy_plugin_signals, strategy_plugin_error = composer.load_strategy_plugin_signals(getattr(main.RUNTIME_SETTINGS, 'strategy_plugin_mounts_json', None))
+        composer.attach_strategy_plugin_report(report, signals=strategy_plugin_signals, error=strategy_plugin_error)
+        failure_phase = 'market_hours'
         reporting_adapters.log_event(log_context, 'strategy_cycle_started', message='Starting strategy execution')
         print(composer.with_prefix(f'[{main.datetime.now()}] Starting strategy...'), flush=True)
         market_open = main.is_market_open_now(calendar_name=main.MARKET_CALENDAR, timezone_name=main.MARKET_TIMEZONE)
@@ -304,7 +357,7 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
         failure_reason = main._runtime_failure_reason(exc)
         main.append_runtime_report_error(report, stage='strategy_cycle', message='strategy_cycle_failed', error_type=type(exc).__name__)
         reporting_adapters.log_event(log_context, 'strategy_cycle_failed', message='Strategy execution failed', severity='ERROR', error_type=type(exc).__name__, error_message='strategy_cycle_failed', failure_phase=failure_phase, failure_reason=failure_reason)
-        if observation is None and (not (validation_only and main._v7_application_candidate_bound())):
+        if notification_adapters is not None and observation is None and (not (validation_only and main._v7_application_candidate_bound())):
             try:
 
                 def publish_failure(exc=exc):
@@ -336,13 +389,18 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
                 if not validation_only and report.get('status') in {'ok', 'completed', 'success'}:
                     if not main.unified_notifications.report_archive_confirmed(report, report_path, reporting_adapters.report_gcs_prefix_uri):
                         raise ValueError('notification_report_archive_unconfirmed')
-                    if main.unified_notifications.persist_archived_report(report, env=main.os.environ) is not True:
-                        raise ValueError('notification_archive_candidate_unconfirmed')
-                if observation is None and main.unified_notifications.enabled():
+                    if (not pause_no_op) or main.unified_notifications.enabled():
+                        if main.unified_notifications.persist_archived_report(report, env=main.os.environ) is not True:
+                            raise ValueError('notification_archive_candidate_unconfirmed')
+                if observation is None and (not pause_no_op) and main.unified_notifications.enabled():
                     main.unified_notifications.recover_runtime(report=report)
             except Exception as persist_exc:
                 print(f'failed to persist execution report: {type(persist_exc).__name__}', flush=True)
-                if not validation_only and report.get('status') in {'ok', 'completed', 'success'}:
+                if pause_no_op:
+                    # A paused run has no broker runtime for the legacy storage
+                    # alert, so surface the failure to the route error handler.
+                    raise
+                if not validation_only and report.get('status') in {'ok', 'completed', 'success'} and rebalance_runtime is not None:
                     main.unified_notifications._storage_failure(lambda title, detail: rebalance_runtime.notifications.send_text(f'{title}\n{detail}'))
 
 def _bounded_probe_error_code(exc: Exception) -> int | None:

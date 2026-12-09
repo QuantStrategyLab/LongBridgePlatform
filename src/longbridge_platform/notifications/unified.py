@@ -20,6 +20,28 @@ from .digest_snapshot.unified_contract import (
     effective_notification_mode, unified_notification_enabled, route_notification_event,
 )
 from .unified_store import GCSNotificationStore
+from quant_platform_kit.common.runtime_control_client import is_control_plane_paused_report
+from quant_platform_kit.notifications.ordered_store import (
+    OrderedMarkerStore,
+    StaleObservation,
+)
+
+
+class _OrderedStore(OrderedMarkerStore):
+    """Keep LongBridge's historical no-op ``advance()`` for an empty marker."""
+
+    def advance(self, key):
+        version, value = self.read(key)
+        if not value:
+            return
+        if isinstance(value, Mapping) and value.get("observed_at") != self.observed_at_iso:
+            if not self.compare_and_set(key, version, value):
+                raise RuntimeError("notification_marker_concurrent_update")
+
+
+# The adapter keeps its historical private name while delegating stale
+# observation detection and CAS receipt handling to the shared store.
+_StaleObservation = StaleObservation
 
 
 FLAG = "LONGBRIDGE_UNIFIED_NOTIFICATION_ENABLED"
@@ -93,10 +115,13 @@ def target_binding(env=None, *, report=None, allow_disabled=False):
         source = report.get("runtime_target")
         if not isinstance(source, Mapping) or any(source.get(key) != target[key] for key in _TARGET_KEYS):
             raise ValueError("notification_source_binding_mismatch")
+        # An explicit Console pause clamps a live run to dry-run semantics, so
+        # its report legitimately carries dry_run=True under a live target.
+        paused = is_control_plane_paused_report(report)
         if (report.get("platform") != target["platform_id"]
                 or report.get("strategy_profile") != target["strategy_profile"]
                 or report.get("service_name") != target["service_name"]
-                or report.get("dry_run") is not target["dry_run_only"]):
+                or (report.get("dry_run") is not target["dry_run_only"] and not paused)):
             raise ValueError("notification_source_binding_mismatch")
     target_id = str(env.get("DIGEST_TARGET_ID") or "").strip()
     account_uid = str(env.get("DIGEST_OPAQUE_ACCOUNT_UID") or "").strip()
@@ -196,7 +221,10 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         # as whole-run counters. Archive run facts below own those counters.
         fact_key = f"{fact_key}-{_hash(event)}"
     events[fact_key] = event
-    if any(isinstance(row, Mapping) and row.get("reason_code") == "paused" for row in (previous.get("runs") or ())):
+    if actually_ran and not previous.get("notification_source_runs") and any(
+        isinstance(row, Mapping) and row.get("reason_code") == "paused"
+        for row in (previous.get("runs") or ())
+    ):
         raise ValueError("candidate_non_execution_conflict")
     sources = dict(previous.get("notification_source_runs") or {})
     if not_run:
@@ -246,17 +274,21 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
                 source[name] = old
         sources[run_id] = source
     rows = []
+    not_run_rows = {}
     for run_id, source in sorted(sources.items()):
-        run_events = [item for item in events.values() if item["source_run_id"] == run_id]
         if source.get("not_run"):
-            rows.append({**identity, "source_run_id": run_id, "business_day": event["business_day"],
-                         "actually_ran": False, "as_of": source["as_of"],
-                         "status": "ok" if source["skip_reason"] == "market_closed" else "alert",
-                         "execution_status": "not_run", "reason_code": source["skip_reason"],
-                         "order_count": None, "fill_count": None, "cycle_count": 0,
-                         "field_status": {"order_count": "unknown", "fill_count": "unknown", "cycle_count": "known"},
-                         "notification_events": []})
+            # Dedupe repeated identical non-run reasons per day without letting
+            # a later pause overwrite an earlier non-execution alert reason.
+            not_run_rows[(event["business_day"], source["skip_reason"])] = {
+                **identity, "source_run_id": run_id, "business_day": event["business_day"],
+                "actually_ran": False, "as_of": source["as_of"],
+                "status": "ok" if source["skip_reason"] in {"market_closed", "paused"} else "alert",
+                "execution_status": "not_run", "reason_code": source["skip_reason"],
+                "order_count": None, "fill_count": None, "cycle_count": 0,
+                "field_status": {"order_count": "unknown", "fill_count": "unknown", "cycle_count": "known"},
+                "notification_events": []}
             continue
+        run_events = [item for item in events.values() if item["source_run_id"] == run_id]
         run_conflicts = [item for item in conflicts if item["source_run_id"] == run_id]
         counts = {name: source[name] if not any(item.get("field", name) == name for item in run_conflicts) else None
                   for name in ("order_count", "fill_count", "preview_count")}
@@ -280,6 +312,12 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         if urgent:
             row["reason_code"] = "source_cycle_alert"
         rows.append(row)
+    # Actual execution rows supersede same-day paused placeholders (matching QPK),
+    # while non-paused alerts remain preserved.
+    for (_, reason), non_run_row in sorted(not_run_rows.items()):
+        if rows and reason == "paused":
+            continue
+        rows.append(non_run_row)
     payload = {"schema_version": "qsl.digest_candidates.v1", "producer_status": "projected", "runs": rows,
                "notification_scope_key": scope_key, "notification_events": events, "notification_source_runs": sources,
                "notification_conflicts": conflicts}
@@ -287,30 +325,6 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         # No retries after an uncertain write; an explicit CAS conflict is visible.
         raise CandidatePersistenceError("notification_candidate_concurrent_update")
     return _export_projection(store, state_store, key, payload)
-
-
-class _StaleObservation(RuntimeError):
-    pass
-
-
-class _OrderedStore:
-    def __init__(self, store, stamp):
-        self.store, self.stamp = store, stamp
-
-    def read(self, key):
-        version, value = self.store.read(key)
-        if value and value.get("observed_at") and _stamp(value["observed_at"]) > self.stamp:
-            raise _StaleObservation("notification_observation_out_of_order")
-        return version, value
-
-    def compare_and_set(self, key, version, value):
-        return self.store.compare_and_set(key, version, {**value, "observed_at": self.stamp.isoformat()})
-
-    def advance(self, key):
-        version, value = self.read(key)
-        if value and value.get("observed_at") != self.stamp.isoformat():
-            if not self.compare_and_set(key, version, value):
-                raise RuntimeError("notification_marker_concurrent_update")
 
 
 def observe_incident(event, *, state, severity=1, recovered=False, env=None, store=None):
@@ -611,10 +625,26 @@ def _archived_event(report, env):
     if report.get("schema_version") != "runtime_report.v1" or report.get("status") not in {
             "ok", "completed", "success", "error", "aborted", "failed", "skipped"}:
         raise ValueError("candidate_source_incomplete")
-    facts = (report.get("summary") or {}).get("notification_digest") or {}
-    if report.get("status") == "skipped":
+    summary = report.get("summary") or {}
+    facts = summary.get("notification_digest") or {}
+    control_paused = is_control_plane_paused_report(report)
+    if report.get("status") == "skipped" and not control_paused:
         if ((report.get("diagnostics") or {}).get("skip_reason") not in
                 {"market_closed", "fractional_share_execution_unsupported"} or facts):
+            raise ValueError("candidate_non_execution_conflict")
+    if control_paused:
+        if report.get("status") not in {"ok", "completed", "success", "skipped"}:
+            raise ValueError("candidate_non_execution_conflict")
+        if (summary.get("broker_submission_done") is True
+                or (summary.get("orders_submitted") or 0) > 0
+                or (summary.get("orders_submitted_count") or 0) > 0):
+            raise ValueError("candidate_non_execution_conflict")
+        raw_digest = summary.get("notification_digest")
+        if raw_digest is not None and (
+                not isinstance(raw_digest, Mapping)
+                or raw_digest.get("dry_run") is not True
+                or raw_digest.get("order_count") not in (None, 0)
+                or raw_digest.get("fill_count") not in (None, 0)):
             raise ValueError("candidate_non_execution_conflict")
     known = facts.get("schema_version") == "qsl.notification_cycle.v1" and facts.get("dry_run") is target["dry_run_only"]
     failed = report.get("status") in {"error", "aborted", "failed"}
@@ -622,6 +652,9 @@ def _archived_event(report, env):
         incident="runtime_failure" if failed else None,
         order_count=facts.get("order_count") if known else None,
         fill_count=facts.get("fill_count") if known else None)
+    if control_paused:
+        # A Console pause is a canonical non-run: never carry execution counts.
+        event = replace(event, order_count=None, fill_count=None, incident_reason=None)
     saved = facts.get("event")
     if saved is not None:
         if (not isinstance(saved, dict) or any(saved.get(key) != value for key, value in identity.items())
@@ -651,10 +684,13 @@ def _archived_event(report, env):
 def persist_archived_report(report, *, env, store=None, state_store=None, heartbeat=False):
     event, facts = _archived_event(report, env)
     skipped = report.get("status") == "skipped"
+    control_paused = is_control_plane_paused_report(report)
+    not_run = skipped or control_paused
     _, target = target_binding(env, report=report)
     return persist_candidate(event.to_candidate(), env=env, store=store, state_store=state_store,
-                             actually_ran=not skipped, not_run=skipped, dry_run=target["dry_run_only"],
-                             skip_reason=(report.get("diagnostics") or {}).get("skip_reason") if skipped else None,
+                             actually_ran=not not_run, not_run=not_run, dry_run=target["dry_run_only"],
+                             skip_reason="paused" if control_paused else
+                             ((report.get("diagnostics") or {}).get("skip_reason") if skipped else None),
                              preview_count=facts.get("preview_count") if heartbeat or target["dry_run_only"] else None,
                              observation_counts=(report.get("summary") or {}).get("routine_observation_counts"))
 

@@ -381,12 +381,63 @@ def test_partial_candidate_conflict_keeps_earlier_alert_and_unknown_counts():
     assert payload["runs"][0]["status"] == "alert" and payload["runs"][0]["order_count"] is None
 
 
-def test_snapshot_matches_the_pinned_qpk_contract():
-    import hashlib
-    from longbridge_platform.notifications.digest_snapshot import UNIFIED_CONTRACT_SHA256, UNIFIED_CONTRACT_QPK_SHA
-    path = Path(__file__).parents[1] / "src" / "longbridge_platform" / "notifications" / "digest_snapshot" / "unified_contract.py"
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == UNIFIED_CONTRACT_SHA256
-    assert UNIFIED_CONTRACT_QPK_SHA == "2b04882058666ebc81d1650d93fa2105ec4ba3d8"
+def test_digest_snapshot_modules_delegate_to_the_pinned_qpk_contract():
+    from longbridge_platform.notifications.digest_snapshot import (
+        UNIFIED_CONTRACT_QPK_SHA,
+        digest_archive,
+        digest_routing,
+        unified_contract,
+    )
+    from quant_platform_kit.notifications import digest_archive as qpk_archive
+    from quant_platform_kit.notifications import digest_routing as qpk_routing
+    from quant_platform_kit.notifications import unified_contract as qpk_contract
+
+    assert UNIFIED_CONTRACT_QPK_SHA == "0a5a47d1d746e4018f0c313f64459a22357ee26a"
+    for module, qpk_module in (
+        (unified_contract, qpk_contract),
+        (digest_routing, qpk_routing),
+        (digest_archive, qpk_archive),
+    ):
+        for name in module.__all__:
+            assert getattr(module, name) is getattr(qpk_module, name), (module.__name__, name)
+
+
+def test_ordered_marker_store_delegates_to_qpk():
+    from quant_platform_kit.notifications.ordered_store import OrderedMarkerStore, StaleObservation
+
+    assert issubclass(unified._OrderedStore, OrderedMarkerStore)
+    assert unified._StaleObservation is StaleObservation
+    assert issubclass(unified._StaleObservation, RuntimeError)
+
+
+def test_ordered_marker_store_advance_is_a_noop_for_an_empty_marker():
+    ordered = unified._OrderedStore(MemoryStore(), "2026-10-16T20:00:00Z")
+    assert ordered.read("marker") == (None, None)
+    ordered.advance("marker")
+    assert ordered.store.backing == {}
+
+
+def test_ordered_marker_store_advance_writes_a_missing_stamp_once():
+    class EmptyDictStore(MemoryStore):
+        def read(self, key):
+            return None, {}
+
+    store = EmptyDictStore()
+    ordered = unified._OrderedStore(store, "2026-10-16T20:00:00Z")
+    ordered.advance("marker")
+    assert store.backing == {}
+
+    store = MemoryStore()
+    store.compare_and_set("marker", None, {"active": True})
+    ordered = unified._OrderedStore(store, "2026-10-16T20:00:00Z")
+    ordered.advance("marker")
+    version, value = store.read("marker")
+    assert version == 2 and value == {
+        "active": True,
+        "observed_at": "2026-10-16T20:00:00+00:00",
+    }
+    ordered.advance("marker")
+    assert store.read("marker") == (version, value)
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
