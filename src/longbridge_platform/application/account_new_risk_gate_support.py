@@ -681,22 +681,14 @@ def _resolve_attention_account_alias(
     portfolio: Mapping[str, Any],
     execution: Mapping[str, Any] | None,
 ) -> str:
-    sources = (
+    from quant_platform_kit.risk.attention_notify import resolve_attention_account_alias
+
+    return resolve_attention_account_alias(
         portfolio,
         _mapping_or_empty(portfolio.get("metadata")),
         _mapping_or_empty(execution),
+        env_keys=("LONGBRIDGE_ACCOUNT_ID", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY"),
     )
-    text = (
-        _first_nonempty_str(
-            sources,
-            ("account_alias", "account_hash", "account_id", "account"),
-            require_str=False,
-        )
-        or _first_env_nonempty("LONGBRIDGE_ACCOUNT_ID", "ACCOUNT_ALIAS", "RUNTIME_CONTROL_ACCOUNT_KEY")
-    )
-    if not text:
-        return "unknown"
-    return text[-8:] if len(text) > 8 else text
 
 
 def maybe_publish_attention_for_admission(
@@ -722,7 +714,11 @@ def maybe_publish_attention_for_admission(
             evaluate_attention,
             resolve_mandate_dd_budget,
         )
-        from quant_platform_kit.risk.attention_notify import publish_attention_telegram_transition
+        from quant_platform_kit.risk.attention_notify import (
+            extract_attention_run_context,
+            publish_attention_telegram_transition,
+            should_suppress_dry_run_attention,
+        )
     except ImportError:
         try:
             log_message("attention_telegram_skipped reason=attention_api_unavailable")
@@ -754,13 +750,12 @@ def maybe_publish_attention_for_admission(
         except TypeError:
             return log_message(message)
 
-    if dry_run_only and decision.level.value != "halt":
+    if should_suppress_dry_run_attention(decision, dry_run_only=dry_run_only, guard_reason_codes=reasons):
         _LAST_ATTENTION_CONFIRMED.set(False)
         return {"sent": 0, "skipped": 1, "failed": 0}
 
-    effective_occurred_at = occurred_at
-    if effective_occurred_at is None and execution is not None:
-        effective_occurred_at = execution.get("started_at") or execution.get("occurred_at")
+    run_ctx = extract_attention_run_context(execution)
+    effective_occurred_at = occurred_at if occurred_at is not None else run_ctx.get("occurred_at")
 
     from longbridge_platform.notifications.unified import enabled as unified_enabled, publish_attention
     if unified_enabled():
