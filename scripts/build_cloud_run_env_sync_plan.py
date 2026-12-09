@@ -536,11 +536,6 @@ def _target_env_value(
     per_service_mode: bool,
     allow_shared_fallback: bool,
 ) -> str | None:
-    target_env = _coerce_mapping(target.get("env") or {})
-    for source in (target, target_env):
-        for candidate_key in (env_name, env_name.lower()):
-            if candidate_key in source:
-                return _coerce_env_value(source[candidate_key])
     value = _shared_target_env_value(
         target,
         defaults,
@@ -571,16 +566,8 @@ def _coerce_env_value(value: object) -> str | None:
 
 
 def _first_non_empty(*values: object | None) -> object | None:
-    """Return the first non-empty value without coercing its original type."""
-    if not _shared_first_non_empty(*values):
-        return None
-    for value in values:
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return value
-    return None
+    """Return the first non-empty value as a string (or None)."""
+    return _shared_first_non_empty(*values) or None
 
 
 def main() -> int:
