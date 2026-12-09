@@ -1,4 +1,10 @@
-"""LongBridge serving/scheduler policy built on shared heartbeat rules."""
+"""LongBridge serving/scheduler policy built on shared heartbeat rules.
+
+All broker-neutral heartbeat rules are re-exported from
+``quant_platform_kit.common.runtime_heartbeat_policy``.  Only the serving-route,
+scheduler-binding and cycle-expectation helpers that are specific to the
+LongBridge runtime remain defined here.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +31,28 @@ from quant_platform_kit.common.runtime_heartbeat_policy import (
     target_label,
     target_latest_due_at,
 )
+
+
+__all__ = [
+    "ProfileResolver",
+    "SessionDatesLoader",
+    "WarningLogger",
+    "canonical_serving_route",
+    "classify_business_date_schedule",
+    "cron_matches",
+    "enumerate_cycle_expectations",
+    "filter_due_targets",
+    "filter_services_for_targets",
+    "load_runtime_targets",
+    "match_payload_target",
+    "resolve_bound_scheduler",
+    "runtime_target_configuration_has_enabled_targets",
+    "runtime_target_configuration_present",
+    "runtime_target_permits_standard_execution",
+    "target_key",
+    "target_label",
+    "target_latest_due_at",
+]
 
 
 def _scoped_target_environ(environ: Mapping[str, str]) -> Mapping[str, str]:
