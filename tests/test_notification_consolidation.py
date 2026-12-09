@@ -945,7 +945,11 @@ def test_non_execution_conflict_guard_blocks_same_run_and_disabled_paused_receip
 
 def test_control_paused_saved_event_rejects_counts_or_incident():
     env = binding_env('sg', 'SG', False)
-    for field, value in (('order_count', 1), ('incident_reason', 'runtime_failure')):
+    for field, value in (
+        ('order_count', 1),
+        ('incident_reason', 'runtime_failure'),
+        ('event_kind', 'real_error'),
+    ):
         report = _control_paused_report(env, f'paused-saved-{field}', role='paused')
         saved = unified.make_event('routine_cycle', env=env, report=report).to_candidate()
         saved[field] = value

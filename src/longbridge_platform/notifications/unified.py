@@ -117,11 +117,15 @@ def target_binding(env=None, *, report=None, allow_disabled=False):
             raise ValueError("notification_source_binding_mismatch")
         # An explicit Console pause clamps a live run to dry-run semantics, so
         # its report legitimately carries dry_run=True under a live target.
-        paused = is_control_plane_paused_report(report)
+        paused_live_clamp = (
+            target["dry_run_only"] is False
+            and report.get("dry_run") is True
+            and is_control_plane_paused_report(report)
+        )
         if (report.get("platform") != target["platform_id"]
                 or report.get("strategy_profile") != target["strategy_profile"]
                 or report.get("service_name") != target["service_name"]
-                or (report.get("dry_run") is not target["dry_run_only"] and not paused)):
+                or (report.get("dry_run") is not target["dry_run_only"] and not paused_live_clamp)):
             raise ValueError("notification_source_binding_mismatch")
     target_id = str(env.get("DIGEST_TARGET_ID") or "").strip()
     account_uid = str(env.get("DIGEST_OPAQUE_ACCOUNT_UID") or "").strip()
@@ -665,7 +669,10 @@ def _archived_event(report, env):
         # The run summary owns counts; a saved event cannot contradict it.
         if any(saved.get(name) != getattr(event, name) for name in ("order_count", "fill_count")):
             raise ValueError("notification_archived_event_mismatch")
-        if control_paused and saved.get("incident_reason") is not None:
+        if control_paused and (
+            saved.get("incident_reason") is not None
+            or saved.get("event_kind") != event.event_kind
+        ):
             raise ValueError("notification_archived_event_mismatch")
         event = replace(event, event_kind=saved["event_kind"], incident_reason=saved.get("incident_reason"),
                         order_count=saved.get("order_count"), fill_count=saved.get("fill_count"))
