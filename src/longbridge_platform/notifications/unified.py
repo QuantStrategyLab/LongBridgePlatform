@@ -314,8 +314,9 @@ def persist_candidate(event, *, env=None, actually_ran=True, dry_run=False, prev
         rows.append(row)
     # Actual execution rows supersede same-day paused placeholders (matching QPK),
     # while non-paused alerts remain preserved.
+    has_actual_runs = bool(rows)
     for (_, reason), non_run_row in sorted(not_run_rows.items()):
-        if rows and reason == "paused":
+        if has_actual_runs and reason == "paused":
             continue
         rows.append(non_run_row)
     payload = {"schema_version": "qsl.digest_candidates.v1", "producer_status": "projected", "runs": rows,
@@ -664,6 +665,8 @@ def _archived_event(report, env):
         # The run summary owns counts; a saved event cannot contradict it.
         if any(saved.get(name) != getattr(event, name) for name in ("order_count", "fill_count")):
             raise ValueError("notification_archived_event_mismatch")
+        if control_paused and saved.get("incident_reason") is not None:
+            raise ValueError("notification_archived_event_mismatch")
         event = replace(event, event_kind=saved["event_kind"], incident_reason=saved.get("incident_reason"),
                         order_count=saved.get("order_count"), fill_count=saved.get("fill_count"))
         canonical = event.to_candidate()
@@ -678,6 +681,8 @@ def _archived_event(report, env):
                 normalized[name] = None
         if canonical != normalized:
             raise ValueError("notification_archived_event_mismatch")
+    if control_paused:
+        event = replace(event, order_count=None, fill_count=None, incident_reason=None)
     return event, facts
 
 

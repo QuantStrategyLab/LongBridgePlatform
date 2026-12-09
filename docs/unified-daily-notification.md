@@ -18,11 +18,13 @@ candidate availability or notification delivery.
 
 QPK source reference: `0a5a47d1d746e4018f0c313f64459a22357ee26a` (notification modules only).
 
-The notification-only modules in `src/longbridge_platform/notifications/digest_snapshot/`
-are thin re-exports of the pinned QPK implementation, not vendored copies. The
-`pyproject.toml` / `uv.lock` pin selects the reviewed source, so update that pin
-rather than copying files. Existing QPK/strategy pins, order execution, funding,
-risk, account enablement and durable report writes are unchanged.
+The four modules in `src/longbridge_platform/notifications/digest_snapshot/`
+(`unified_contract.py`, `digest_routing.py`, `digest_archive.py`, and
+`digest_candidates.py`) are thin re-exports of the pinned QPK implementation,
+not vendored copies. The `pyproject.toml` / `uv.lock` pin selects the reviewed
+source, so update that pin rather than copying files. Existing QPK/strategy
+pins, order execution, funding, risk, account enablement and durable report
+writes are unchanged.
 
 Before enabling routing, validate the exact active target's private archived
 report, candidate store and QRS receiver. Existing cloud monitor wiring uses
