@@ -304,22 +304,41 @@ def _send_telegram(message: str) -> bool:
     return ok
 
 
+def _parse_logging_read_args(command: list[str]) -> tuple[str, str, int]:
+    """Parse gcloud logging read arguments safely for legacy test hooks."""
+    log_filter = command[3] if len(command) > 3 else ""
+    project = ""
+    limit = PROFILE.default_log_limit
+    for idx, token in enumerate(command):
+        if token == "--project" and idx + 1 < len(command):
+            project = command[idx + 1]
+        elif token.startswith("--project="):
+            project = token.split("=", 1)[1]
+        elif token.startswith("--limit="):
+            limit = int(token.split("=", 1)[1])
+        elif token == "--limit" and idx + 1 < len(command):
+            limit = int(command[idx + 1])
+    return project, log_filter, limit
+
+
 def _gcloud_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
-    if list(args)[1:3] == ["logging", "read"]:
-        command = list(args)
-        project = command[command.index("--project") + 1]
-        limit = int(command[-1].split("=", 1)[1])
-        entries = _run_gcloud_logging(project, command[3], limit)
+    command = list(args)
+    if _run_gcloud_logging is not _DEFAULT_RUN_GCLOUD_LOGGING and command[1:3] == ["logging", "read"]:
+        project, log_filter, limit = _parse_logging_read_args(command)
+        entries = _run_gcloud_logging(project, log_filter, limit)
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(entries), stderr="")
-    return _run_gcloud(list(args))
+    return _run_gcloud(command)
+
+
+_DEFAULT_LOAD_SERVICES = _load_services
+_DEFAULT_RUN_GCLOUD_LOGGING = _run_gcloud_logging
 
 
 def main() -> int:
-    try:
-        services = _load_services()
-    except RuntimeError:
-        services = []
-    options = shared.GuardOptions(services=tuple(services))
+    if _load_services is _DEFAULT_LOAD_SERVICES:
+        options = shared.GuardOptions()
+    else:
+        options = shared.GuardOptions(services=tuple(_load_services()))
     try:
         return shared.run_runtime_guard(
             PROFILE,
