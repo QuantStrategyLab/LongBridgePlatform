@@ -824,3 +824,58 @@ def test_main_skips_when_all_configured_targets_are_disabled(monkeypatch, capsys
     ) == 0
     assert "no enabled runtime target matches this heartbeat" in capsys.readouterr().out
     assert messages == []
+
+
+def test_base_report_uris_excludes_firstrade_state_bucket(monkeypatch):
+    _clear_runtime_env(monkeypatch)
+    monkeypatch.setenv("EXECUTION_REPORT_GCS_URI", "gs://bucket/execution-reports")
+    monkeypatch.setenv("FIRSTRADE_STATE_BUCKET", "example-state-bucket")
+
+    assert heartbeat._base_report_uris() == ["gs://bucket/execution-reports"]
+
+
+def test_load_required_service_candidates_explicit_override_short_circuits(monkeypatch):
+    _clear_runtime_env(monkeypatch)
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_REQUIRED_SERVICES", "svc-explicit,svc-disabled")
+    monkeypatch.setenv("CLOUD_RUN_SERVICES", "svc-cloud-run")
+    monkeypatch.setenv(
+        "CLOUD_RUN_SERVICE_TARGETS_JSON",
+        json.dumps(
+            {
+                "targets": [
+                    {"service": "svc-enabled", "runtime_target_enabled": True},
+                    {"service": "svc-disabled", "runtime_target_enabled": False},
+                ]
+            }
+        ),
+    )
+
+    services, explicit = heartbeat._load_required_service_candidates()
+    assert explicit is True
+    assert services == ["svc-explicit"]
+
+
+def test_is_accepted_report_strict_gate_and_mixed_case_env(monkeypatch):
+    _clear_runtime_env(monkeypatch)
+    accepted, reason = heartbeat._is_accepted_report(
+        {"status": "ok", "summary": {"execution_status": "risk_blocked"}, "errors": ["boom"]}
+    )
+    assert accepted is False
+    assert reason == "rejected execution_status=risk_blocked"
+
+    accepted, reason = heartbeat._is_accepted_report(
+        {"status": "ok", "execution_status": "blocked"}
+    )
+    assert accepted is False
+    assert reason == "rejected execution_status=blocked"
+
+    accepted, reason = heartbeat._is_accepted_report(
+        {"status": "ok", "notification_error": "telegram down"}
+    )
+    assert accepted is False
+    assert "notification" in reason.lower()
+
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_ACCEPT_STATUSES", "CUSTOM_OK")
+    monkeypatch.setenv("RUNTIME_HEARTBEAT_ACCEPT_STAGES", "custom_stage")
+    assert heartbeat._is_accepted_report({"status": "custom_ok"}) == (True, "status=custom_ok")
+    assert heartbeat._is_accepted_report({"stage": "CUSTOM_STAGE"}) == (True, "stage=CUSTOM_STAGE")
