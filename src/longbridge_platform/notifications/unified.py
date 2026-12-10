@@ -21,9 +21,14 @@ from .digest_snapshot.unified_contract import (
 )
 from .unified_store import GCSNotificationStore
 from quant_platform_kit.common.runtime_control_client import is_control_plane_paused_report
+from quant_platform_kit.notifications.archive_backfill import validate_runtime_target
 from quant_platform_kit.notifications.ordered_store import (
     OrderedMarkerStore,
     StaleObservation,
+)
+from quant_platform_kit.notifications.unified_classifier import (
+    BLOCKED_RISK_GATES,
+    validate_control_paused_report,
 )
 
 
@@ -96,16 +101,10 @@ def target_binding(env=None, *, report=None, allow_disabled=False):
     elif enabled_flag != "true":
         raise ValueError("notification_target_not_enabled")
     target = json.loads(env.get("RUNTIME_TARGET_JSON") or "{}")
-    if not isinstance(target, dict) or any(key not in target for key in _TARGET_KEYS):
-        raise ValueError("notification_target_binding_missing")
-    for key in _TARGET_KEYS[:-1]:
-        if not target[key]:
-            raise ValueError("notification_target_binding_missing")
-    if (type(target["dry_run_only"]) is not bool
-            or not isinstance(target["account_selector"], list)
-            or any(not isinstance(value, str) or not value.strip() for value in target["account_selector"])
-            or any(not isinstance(target[key], str) or not target[key].strip() for key in _TARGET_KEYS[:-1] if key != "account_selector")):
-        raise ValueError("notification_target_binding_missing")
+    try:
+        validate_runtime_target(target)
+    except ValueError:
+        raise ValueError("notification_target_binding_missing") from None
     if allow_disabled:
         if enabled_flag == "false" and target.get("runtime_target_enabled") is True:
             raise ValueError("notification_target_binding_conflict")
@@ -451,8 +450,7 @@ def cycle_facts(result, *, dry_run=False, attention_reasons=()):
             "execution_blocking_skips", "account_new_risk_buy_blocked", "small_account_buy_blocked",
             "outcome_unknown", "submission_halted", "reconciliation_required", "market_data_retry_required",
             "strategy_run_persistence_error", "strategy_plugin_error", "strategy_plugin_alert_error",
-            "data_error", "failed_order_count", "notification_order_issue")) and str(evidence.get("risk_gate") or "").upper() not in {
-                "BLOCK", "BLOCKED", "REJECT", "REJECTED", "DENY", "DENIED"}:
+            "data_error", "failed_order_count", "notification_order_issue")) and str(evidence.get("risk_gate") or "").upper() not in BLOCKED_RISK_GATES:
         kind = "order_submitted"
     # Reuse the established execution-aware notification classifier so a
     # queued command is distinguishable from a blocked or unknown outcome.
@@ -638,19 +636,9 @@ def _archived_event(report, env):
                 {"market_closed", "fractional_share_execution_unsupported"} or facts):
             raise ValueError("candidate_non_execution_conflict")
     if control_paused:
-        if report.get("status") not in {"ok", "completed", "success", "skipped"}:
-            raise ValueError("candidate_non_execution_conflict")
-        if (summary.get("broker_submission_done") is True
-                or (summary.get("orders_submitted") or 0) > 0
-                or (summary.get("orders_submitted_count") or 0) > 0):
-            raise ValueError("candidate_non_execution_conflict")
-        raw_digest = summary.get("notification_digest")
-        if raw_digest is not None and (
-                not isinstance(raw_digest, Mapping)
-                or raw_digest.get("dry_run") is not True
-                or raw_digest.get("order_count") not in (None, 0)
-                or raw_digest.get("fill_count") not in (None, 0)):
-            raise ValueError("candidate_non_execution_conflict")
+        # Shared validation owns the paused-report conflict contract, including
+        # report-level submission/error evidence and the digest counters.
+        validate_control_paused_report(report)
     known = facts.get("schema_version") == "qsl.notification_cycle.v1" and facts.get("dry_run") is target["dry_run_only"]
     failed = report.get("status") in {"error", "aborted", "failed"}
     event = make_event("real_error" if failed else "routine_cycle", env=env, report=report,
