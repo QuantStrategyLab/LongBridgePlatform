@@ -22,7 +22,7 @@ from typing import Any
 
 from quant_platform_kit.cloud import _runtime_guard_checks as checks
 from quant_platform_kit.cloud import cloud_run_runtime_guard as shared
-from quant_platform_kit.cloud._runtime_guard_checks import RuntimeGuardProfile
+from quant_platform_kit.cloud.cloud_run_runtime_guard import RuntimeGuardProfile
 from quant_platform_kit.common.operational_notification_localization import (
     format_operational_alert,  # noqa: F401
     operational_notification_text,  # noqa: F401
