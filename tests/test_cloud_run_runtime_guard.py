@@ -521,3 +521,25 @@ def test_runtime_guard_keeps_provider_audit_payload_out_of_notification(monkeypa
     assert "AuditLog" not in messages[0]
     assert "principalEmail" not in messages[0]
     assert "example@example.test" not in messages[0]
+
+
+def test_main_alerts_when_enabled_target_has_no_monitorable_services(monkeypatch):
+    monkeypatch.setenv("GCP_PROJECT_ID", "example-project")
+    monkeypatch.setenv("NOTIFY_LANG", "en")
+    monkeypatch.setenv("RUNTIME_TARGET_ENABLED", "true")
+    monkeypatch.delenv("CLOUD_RUN_SERVICE", raising=False)
+    monkeypatch.delenv("CLOUD_RUN_SERVICES", raising=False)
+    monkeypatch.delenv("RUNTIME_GUARD_CLOUD_RUN_SERVICES", raising=False)
+    monkeypatch.setenv("CLOUD_RUN_SERVICE_TARGETS_JSON", '{"targets": [{"enabled": true}]}')
+    monkeypatch.setenv("RUNTIME_GUARD_CHECK_SCHEDULER", "false")
+    monkeypatch.setattr(
+        guard.alert_dedupe,
+        "decide",
+        lambda **kwargs: SimpleNamespace(send=True, log_line=lambda: "synthetic-decision"),
+    )
+    messages = []
+    monkeypatch.setattr(guard, "_send_telegram", lambda message: messages.append(message) or True)
+
+    assert guard.main() == 1
+    assert len(messages) == 1
+    assert "configuration" in messages[0].lower() or "service" in messages[0].lower()
