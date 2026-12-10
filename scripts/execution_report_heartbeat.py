@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Verify that an expected runtime report was written recently."""
+"""Verify that an expected runtime report was written recently.
+
+Report discovery, bounded GCS reads, payload/target matching, status
+evaluation and schedule hydration delegate to
+``quant_platform_kit.common``.  LongBridge keeps its scheduler-due routing and
+notification/digest hooks here so historical symbols and outputs stay stable.
+"""
 
 from __future__ import annotations
 
@@ -16,15 +22,21 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from longbridge_platform.notifications import unified as unified_notifications
 
+from quant_platform_kit.common._execution_heartbeat_helpers import (
+    ReportPolicy,
+    build_report_globs as _shared_build_report_globs,
+    evaluate_report as _shared_evaluate_report,
+    expected_report_day_window as _shared_expected_report_day_window,
+    match_report_payload as _shared_match_report_payload,
+    report_stage as _shared_report_stage,
+    resolve_base_report_uris as _shared_resolve_base_report_uris,
+    resolve_required_services as _shared_resolve_required_services,
+)
 from quant_platform_kit.common.execution_heartbeat_io import (
-    base_report_uris as _shared_base_report_uris,
-    cat_gcs_json as _shared_cat_gcs_json,
     describe_scheduler_job as _shared_describe_scheduler_job,
     enabled_value as _shared_enabled_value,
     env_bool as _shared_env_bool,
     heartbeat_skip_reason_for_schedule as _shared_heartbeat_skip_reason_for_schedule,
-    hydrate_runtime_target_schedules as _shared_hydrate_runtime_target_schedules,
-    list_gcs_objects as _shared_list_gcs_objects,
     load_telegram_token_from_secret as _shared_load_telegram_token_from_secret,
     month_segments as _shared_month_segments,
     notice as _shared_notice,
@@ -34,34 +46,34 @@ from quant_platform_kit.common.execution_heartbeat_io import (
     parse_schedule_day_of_month_field as _shared_parse_schedule_day_of_month_field,
     parse_timestamp as _shared_parse_timestamp,
     payload_account_scope as _shared_payload_account_scope,
-    payload_matches as _shared_payload_matches,
     payload_service_name as _shared_payload_service_name,
     report_errors as _shared_report_errors,
-    report_execution_status as _shared_report_execution_status,
-    report_globs as _shared_report_globs,
     report_notification_failure as _shared_report_notification_failure,
     report_status as _shared_report_status,
     run_gcloud as _shared_run_gcloud,
     runtime_target_enabled as _shared_runtime_target_enabled,
     runtime_target_payload as _shared_runtime_target_payload,
-    runtime_target_scheduler as _shared_runtime_target_scheduler,
     scheduler_location as _shared_scheduler_location,
     send_telegram as _shared_send_telegram,
     split_values as _shared_split_values,
     telegram_secret_project as _shared_telegram_secret_project,
 )
+from quant_platform_kit.common.execution_heartbeat_runner import (
+    hydrate_target_schedules as _shared_hydrate_target_schedules,
+    list_report_objects as _shared_list_report_objects,
+    read_report_json as _shared_read_report_json,
+)
 from quant_platform_kit.common.operational_notification_localization import (
     format_operational_alert,
     localize_operational_activity,
-    resolve_operational_notification_locale,
 )
 
 try:
     from scripts.runtime_heartbeat_policy import (
+        cron_matches,
         filter_due_targets,
         filter_services_for_targets,
         load_runtime_targets,
-        match_payload_target,
         runtime_target_configuration_has_enabled_targets,
         runtime_target_configuration_present,
         runtime_target_permits_standard_execution,
@@ -71,10 +83,10 @@ try:
     )
 except ModuleNotFoundError:
     from runtime_heartbeat_policy import (  # type: ignore[no-redef]
+        cron_matches,
         filter_due_targets,
         filter_services_for_targets,
         load_runtime_targets,
-        match_payload_target,
         runtime_target_configuration_has_enabled_targets,
         runtime_target_configuration_present,
         runtime_target_permits_standard_execution,
@@ -179,41 +191,9 @@ def _parse_day_of_month_selector(raw: str) -> set[int]:
 
 
 def _expected_report_window_status(now: dt.datetime) -> tuple[bool, str] | None:
-    raw_days = (
-        os.environ.get("RUNTIME_HEARTBEAT_EXPECTED_DAY_OF_MONTH")
-        or os.environ.get("RUNTIME_HEARTBEAT_EXPECTED_MONTH_DAYS")
-        or ""
-    ).strip()
-    if not raw_days:
-        return None
-
-    timezone_name = (
-        os.environ.get("RUNTIME_HEARTBEAT_EXPECTED_TIMEZONE")
-        or os.environ.get("RUNTIME_HEARTBEAT_TIMEZONE")
-        or "UTC"
-    ).strip()
-    try:
-        timezone = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError as exc:
-        raise ValueError(f"Invalid RUNTIME_HEARTBEAT_EXPECTED_TIMEZONE value: {timezone_name!r}") from exc
-
-    days = _parse_day_of_month_selector(raw_days)
-    if not days:
-        return None
-
     if now.tzinfo is None:
         now = now.replace(tzinfo=dt.timezone.utc)
-    local_now = now.astimezone(timezone)
-    local_date = local_now.date().isoformat()
-    if local_now.day not in days:
-        return (
-            False,
-            f"outside expected day-of-month window {raw_days} in {timezone_name}; local_date={local_date}",
-        )
-    return (
-        True,
-        f"inside expected day-of-month window {raw_days} in {timezone_name}; local_date={local_date}",
-    )
+    return _shared_expected_report_day_window(now, os.environ)
 
 
 _parse_schedule_day_of_month_field = _shared_parse_schedule_day_of_month_field
@@ -329,7 +309,7 @@ _parse_timestamp = _shared_parse_timestamp
 _month_segments = _shared_month_segments
 
 def _base_report_uris() -> list[str]:
-    return _shared_base_report_uris(include_firstrade_state_bucket=False)
+    return _shared_resolve_base_report_uris(os.environ)
 
 def _load_target_service_candidates() -> tuple[list[str], list[str]]:
     targets = load_runtime_targets(os.environ, include_disabled=True)
@@ -360,30 +340,16 @@ def _filter_disabled_services(
 
 def _load_required_service_candidates() -> tuple[list[str], bool]:
     enabled_target_services, disabled_target_services = _load_target_service_candidates()
-    explicit_services = _split_values(os.environ.get("RUNTIME_HEARTBEAT_REQUIRED_SERVICES"))
-    if explicit_services:
-        services = _filter_disabled_services(
-            explicit_services,
-            enabled_target_services,
-            disabled_target_services,
-        )
-        return _unique_values(services), True
-
-    services = []
-    for name in (
-        "CLOUD_RUN_SERVICES",
-        "CLOUD_RUN_SERVICE",
-    ):
-        services.extend(_split_values(os.environ.get(name)))
-
-    services = _filter_disabled_services(
-        services,
-        enabled_target_services,
-        disabled_target_services,
+    explicit = bool(_split_values(os.environ.get("RUNTIME_HEARTBEAT_REQUIRED_SERVICES")))
+    # The scoped loader already decided enabled/disabled; the shared resolver
+    # only needs target-shaped rows to add enabled target services.
+    services = _shared_resolve_required_services(
+        os.environ,
+        [{"service": service} for service in enabled_target_services],
+        enabled_services=enabled_target_services,
+        disabled_services=disabled_target_services,
     )
-    services.extend(enabled_target_services)
-
-    return _unique_values(services), False
+    return _unique_values(services), explicit
 
 
 def _load_required_services(
@@ -514,9 +480,10 @@ def _hydrate_runtime_target_schedules(
     *,
     project: str | None,
 ) -> list[dict[str, Any]]:
-    return _shared_hydrate_runtime_target_schedules(
+    return _shared_hydrate_target_schedules(
         targets,
         project=project,
+        env=os.environ,
         describe_job=_describe_scheduler_job,
     )
 
@@ -625,6 +592,8 @@ def _scheduler_job_targets_strategy_run(job: dict[str, Any], service: str) -> bo
     return bool(service_text and service_text in parsed.netloc.lower())
 
 
+# Retained for callers that imported these helpers directly; the heartbeat
+# matcher itself delegates to the shared cron policy below.
 def _cron_token_value(token: str, *, names: dict[str, int] | None = None) -> int:
     normalized = token.strip().lower()
     if names and normalized in names:
@@ -668,37 +637,11 @@ def _cron_field_values(
 
 
 def _cron_matches(schedule: str, value: dt.datetime) -> bool:
-    fields = str(schedule or "").split()
-    if len(fields) != 5:
+    # The shared matcher also accepts two-field legacy schedules; heartbeat
+    # scheduler jobs must still provide the full five-field cron.
+    if len(str(schedule or "").split()) != 5:
         return False
-    minute, hour, day_of_month, month, day_of_week = fields
-    dow_names = {
-        "sun": 0,
-        "mon": 1,
-        "tue": 2,
-        "wed": 3,
-        "thu": 4,
-        "fri": 5,
-        "sat": 6,
-    }
-    minute_values = _cron_field_values(minute, minimum=0, maximum=59)
-    hour_values = _cron_field_values(hour, minimum=0, maximum=23)
-    dom_values = _cron_field_values(day_of_month, minimum=1, maximum=31)
-    month_values = _cron_field_values(month, minimum=1, maximum=12)
-    dow_values = _cron_field_values(day_of_week, minimum=0, maximum=6, names=dow_names)
-    if minute_values is not None and value.minute not in minute_values:
-        return False
-    if hour_values is not None and value.hour not in hour_values:
-        return False
-    if month_values is not None and value.month not in month_values:
-        return False
-
-    dom_matches = dom_values is None or value.day in dom_values
-    cron_weekday = value.isoweekday() % 7
-    dow_matches = dow_values is None or cron_weekday in dow_values
-    if dom_values is not None and dow_values is not None:
-        return dom_matches or dow_matches
-    return dom_matches and dow_matches
+    return cron_matches(schedule, value)
 
 
 def _scheduler_job_due_between(
@@ -756,7 +699,12 @@ def _filter_scheduler_due_services(
 
 
 def _report_globs(since: dt.datetime, now: dt.datetime) -> list[str]:
-    return _shared_report_globs(since, now, base_uris=_base_report_uris())
+    return _shared_build_report_globs(
+        since,
+        now,
+        env=os.environ,
+        base_uris=_base_report_uris(),
+    )
 
 def _run_gcloud(args: list[str]) -> subprocess.CompletedProcess[str]:
     return _shared_run_gcloud(args)
@@ -772,21 +720,22 @@ def _gcloud_runner(*, project: str | None):
     return run
 
 def _list_gcs_objects(gcs_glob: str, *, project: str | None) -> list[dict[str, Any]]:
-    return _shared_list_gcs_objects(gcs_glob, runner=_gcloud_runner(project=project))
+    return _shared_list_report_objects(
+        gcs_glob,
+        project=project,
+        gcloud=_run_gcloud,
+    )
 
 def _cat_gcs_json(uri: str, *, project: str | None) -> dict[str, Any] | None:
-    return (
-        _shared_cat_gcs_json(uri, runner=_gcloud_runner(project=project)) or None
+    return _shared_read_report_json(
+        uri,
+        project=project,
+        gcloud=_run_gcloud,
+        allow_empty=False,
     )
 
 def _report_status(payload: dict[str, Any]) -> tuple[str, str]:
-    summary = payload.get("summary")
-    stage = str(
-        payload.get("stage")
-        or (summary.get("stage") if isinstance(summary, dict) else "")
-        or ""
-    ).strip()
-    return _shared_report_status(payload), stage
+    return _shared_report_status(payload), _shared_report_stage(payload)
 
 def _report_notification_failure(payload: dict[str, Any]) -> str:
     return _shared_report_notification_failure(payload) or ""
@@ -797,40 +746,17 @@ def _payload_matches(
     *,
     required_targets: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str, str]:
-    expected_platform = (
-        os.environ.get("RUNTIME_HEARTBEAT_REPORT_PLATFORM") or ""
-    ).strip().lower()
-    if expected_platform and not _shared_payload_matches(
-        payload, platform=expected_platform
-    ):
-        platform = str(payload.get("platform") or "").strip().lower()
-        return False, "", f"platform={platform or '-'}"
-
-    expected_scope = (
-        os.environ.get("RUNTIME_HEARTBEAT_ACCOUNT_SCOPE") or ""
-    ).strip().lower()
-    if expected_scope and not _shared_payload_matches(
-        payload, account_scope=expected_scope
-    ):
-        account_scope = _shared_payload_account_scope(payload).lower()
-        return False, "", f"account_scope={account_scope or '-'}"
-
-    service_name = _shared_payload_service_name(payload)
-    if required_services and not _shared_payload_matches(
-        payload, services=required_services
-    ):
-        return False, service_name, f"service_name={service_name or '-'}"
-    if required_targets:
-        matched_target, reason = match_payload_target(payload, required_targets)
-        if matched_target:
-            return True, matched_target, reason
-        target_services = {
-            str(target.get("service") or "").strip()
-            for target in required_targets
-        }
-        if service_name in target_services:
-            return False, service_name, reason
-    return True, service_name, "matched filters"
+    return _shared_match_report_payload(
+        payload,
+        required_services,
+        expected_platform=(
+            os.environ.get("RUNTIME_HEARTBEAT_REPORT_PLATFORM") or ""
+        ).strip().lower(),
+        expected_scope=(
+            os.environ.get("RUNTIME_HEARTBEAT_ACCOUNT_SCOPE") or ""
+        ).strip().lower(),
+        required_targets=required_targets,
+    )
 
 
 _object_uri = _shared_object_uri
@@ -841,59 +767,21 @@ _payload_account_scope = _shared_payload_account_scope
 
 
 def _is_accepted_report(payload: dict[str, Any]) -> tuple[bool, str]:
-    accepted_statuses = {
-        value.lower()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_ACCEPT_STATUSES")) or DEFAULT_ACCEPT_STATUSES)
-    }
-    reject_statuses = {
-        value.lower()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_REJECT_STATUSES")) or DEFAULT_REJECT_STATUSES)
-    }
-    accepted_stages = {
-        value.upper()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_ACCEPT_STAGES")) or DEFAULT_ACCEPT_STAGES)
-    }
-    reject_stages = {
-        value.upper()
-        for value in (_split_values(os.environ.get("RUNTIME_HEARTBEAT_REJECT_STAGES")) or DEFAULT_REJECT_STAGES)
-    }
-    allow_errors = _env_bool("RUNTIME_HEARTBEAT_ACCEPT_REPORTS_WITH_ERRORS", False)
+    def values(name: str, default: set[str]) -> frozenset[str]:
+        return frozenset(_split_values(os.environ.get(name)) or default)
 
-    status, stage = _report_status(payload)
-    status_key = status.lower()
-    stage_key = stage.upper()
-    summary = payload.get("summary")
-    summary_exec_status = (
-        str(summary.get("execution_status") or "").strip().lower()
-        if isinstance(summary, dict)
-        else ""
+    policy = ReportPolicy(
+        accept_statuses=values("RUNTIME_HEARTBEAT_ACCEPT_STATUSES", DEFAULT_ACCEPT_STATUSES),
+        reject_statuses=values("RUNTIME_HEARTBEAT_REJECT_STATUSES", DEFAULT_REJECT_STATUSES),
+        accept_stages=values("RUNTIME_HEARTBEAT_ACCEPT_STAGES", DEFAULT_ACCEPT_STAGES),
+        reject_stages=values("RUNTIME_HEARTBEAT_REJECT_STAGES", DEFAULT_REJECT_STAGES),
+        allow_errors=_env_bool("RUNTIME_HEARTBEAT_ACCEPT_REPORTS_WITH_ERRORS", False),
+        require_status=_env_bool("RUNTIME_HEARTBEAT_REQUIRE_STATUS", False),
+        execution_gate="strict",
+        execution_gate_first=True,
+        allow_empty_payload=True,
     )
-    execution_statuses = {
-        value
-        for value in (summary_exec_status, _shared_report_execution_status(payload).lower())
-        if value
-    }
-    errors = _report_errors(payload)
-    notification_failure = _report_notification_failure(payload)
-    for execution_status in sorted(execution_statuses):
-        if (
-            execution_status in {"blocked", "error", "failed", "failure"}
-            or execution_status.endswith("_blocked")
-        ):
-            return False, f"rejected execution_status={execution_status}"
-    if errors and not allow_errors:
-        return False, f"errors={len(errors)} status={status or '-'} stage={stage or '-'}"
-    if notification_failure:
-        return False, notification_failure
-    if status_key in reject_statuses or stage_key in reject_stages:
-        return False, f"rejected status={status or '-'} stage={stage or '-'}"
-    if status_key and status_key in accepted_statuses:
-        return True, f"status={status}"
-    if stage_key and stage_key in accepted_stages:
-        return True, f"stage={stage}"
-    if not status_key and not stage_key and not errors and not _env_bool("RUNTIME_HEARTBEAT_REQUIRE_STATUS", False):
-        return True, "report exists"
-    return False, f"unaccepted status={status or '-'} stage={stage or '-'}"
+    return _shared_evaluate_report(payload, policy)
 
 
 
