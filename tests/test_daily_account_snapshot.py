@@ -2786,3 +2786,23 @@ def test_archived_only_delayed_cross_date_snapshot_accepted_with_override(monkey
     assert res_override.publish_status == "published"
     assert len(spies_override.posts) == 1
     assert json.loads(spies_override.posts[0][1]["data"])["observed_started_at"] == newer_rec["observed_started_at"]
+
+
+def test_dual_import_shim_supports_direct_script_execution():
+    """Pin both package import and direct script execution for helper shim."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "record_daily_account_snapshot.py"
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        env={"PATH": "", "LONGBRIDGE_DAILY_ACCOUNT_SNAPSHOT_ENABLED": "false"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "record=disabled" in proc.stdout
+    assert hasattr(snapshots, "_helpers")
+    assert hasattr(snapshots, "_snapshot_diagnostic")
