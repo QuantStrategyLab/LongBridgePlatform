@@ -309,7 +309,10 @@ _parse_timestamp = _shared_parse_timestamp
 _month_segments = _shared_month_segments
 
 def _base_report_uris() -> list[str]:
-    return _shared_resolve_base_report_uris(os.environ)
+    return _shared_resolve_base_report_uris(
+        os.environ,
+        include_state_bucket_fallback=False,
+    )
 
 def _load_target_service_candidates() -> tuple[list[str], list[str]]:
     targets = load_runtime_targets(os.environ, include_disabled=True)
@@ -767,14 +770,21 @@ _payload_account_scope = _shared_payload_account_scope
 
 
 def _is_accepted_report(payload: dict[str, Any]) -> tuple[bool, str]:
-    def values(name: str, default: set[str]) -> frozenset[str]:
-        return frozenset(_split_values(os.environ.get(name)) or default)
+    def values(name: str, default: set[str], *, upper: bool = False) -> frozenset[str]:
+        raw = _split_values(os.environ.get(name))
+        if not raw:
+            return frozenset(default)
+        return frozenset(item.upper() if upper else item.lower() for item in raw)
 
     policy = ReportPolicy(
         accept_statuses=values("RUNTIME_HEARTBEAT_ACCEPT_STATUSES", DEFAULT_ACCEPT_STATUSES),
         reject_statuses=values("RUNTIME_HEARTBEAT_REJECT_STATUSES", DEFAULT_REJECT_STATUSES),
-        accept_stages=values("RUNTIME_HEARTBEAT_ACCEPT_STAGES", DEFAULT_ACCEPT_STAGES),
-        reject_stages=values("RUNTIME_HEARTBEAT_REJECT_STAGES", DEFAULT_REJECT_STAGES),
+        accept_stages=values(
+            "RUNTIME_HEARTBEAT_ACCEPT_STAGES", DEFAULT_ACCEPT_STAGES, upper=True
+        ),
+        reject_stages=values(
+            "RUNTIME_HEARTBEAT_REJECT_STAGES", DEFAULT_REJECT_STAGES, upper=True
+        ),
         allow_errors=_env_bool("RUNTIME_HEARTBEAT_ACCEPT_REPORTS_WITH_ERRORS", False),
         require_status=_env_bool("RUNTIME_HEARTBEAT_REQUIRE_STATUS", False),
         execution_gate="strict",
