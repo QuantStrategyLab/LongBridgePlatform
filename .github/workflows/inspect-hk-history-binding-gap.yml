@@ -42,7 +42,7 @@ jobs:
           SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
           REGION: ${{ vars.CLOUD_RUN_REGION }}
           TOKEN_SECRET: ${{ vars.LONGPORT_SECRET_NAME }}
-          QSL_RUNTIME_BUCKET: ${{ vars.QSL_RUNTIME_BUCKET }}
+          QSL_RUNTIME_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
         run: |
           set -euo pipefail
           printf '::add-mask::%s\n' "$EXPECTED_BINDING"
