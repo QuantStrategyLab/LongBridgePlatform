@@ -20,7 +20,7 @@ T0 = datetime(2026, 9, 28, 12, 0, tzinfo=timezone.utc)
 BINDING = "a" * 64
 OTHER_BINDING = "b" * 64
 SERVICE_URL = "https://longbridge-quant-paper-service-kcc3gcgmwq-de.a.run.app"
-PREFIX = "gs://qsl-runtime-logs-shared/longbridge/account_snapshots"
+PREFIX = "gs://example-runtime-bucket/longbridge/account_snapshots"
 QRS_URL = "https://qrs.example.test/api/account-facts/sync"
 QRS_TOKEN = "synthetic-qrs-token"
 SECRET = "synthetic-secret-value"
@@ -193,7 +193,7 @@ class _Storage:
         )
 
     def bucket(self, bucket):
-        assert bucket == "qsl-runtime-logs-shared"
+        assert bucket == "example-runtime-bucket"
         return self
 
     def blob(self, name, *, generation):
@@ -1581,7 +1581,7 @@ def test_history_validator_accepts_optional_financing_and_rejects_malformed():
         "service",
         SERVICE_URL,
         PREFIX,
-        "qsl-runtime-logs-shared",
+        "example-runtime-bucket",
         "longbridge/account_snapshots",
         "sg",
         "SG",

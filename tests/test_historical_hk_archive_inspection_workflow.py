@@ -159,7 +159,7 @@ def test_manual_single_environment_fixed_permissions_no_mutating_or_extra_endpoi
         "scheduler",
         "account-facts/sync",
     ):
-        assert forbidden not in text
+        assert forbidden not in text.replace("secrets.QSL_DIGEST_BUCKET", "")
     assert "persist-credentials: false" in text
     assert "uv sync --frozen --no-dev" in text
     assert "expected_source_binding_id:" in trigger

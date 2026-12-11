@@ -17,9 +17,9 @@ DEFAULT_MOUNT_ENV_NAMES = (
     "LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON",
     "FIRSTRADE_STRATEGY_PLUGIN_MOUNTS_JSON",
 )
-DEFAULT_ALLOWED_SIGNAL_PREFIXES = (
-    "gs://qsl-runtime-logs-shared/",
-)
+_RUNTIME_BUCKET = os.environ.get("QSL_RUNTIME_BUCKET", "")
+# Empty when the bucket is not configured, so every signal_path is rejected (fail closed).
+DEFAULT_ALLOWED_SIGNAL_PREFIXES: tuple[str, ...] = (f"gs://{_RUNTIME_BUCKET}/",) if _RUNTIME_BUCKET else ()
 
 
 def _split_csv(raw: str | None) -> list[str]:
@@ -39,7 +39,7 @@ def _mount_env_names() -> list[str]:
 
 def _allowed_signal_prefixes() -> tuple[str, ...]:
     configured = _split_csv(os.environ.get("STRATEGY_PLUGIN_ALLOWED_SIGNAL_PREFIXES"))
-    return tuple(configured or [value for value in DEFAULT_ALLOWED_SIGNAL_PREFIXES if value])
+    return tuple(configured or DEFAULT_ALLOWED_SIGNAL_PREFIXES)
 
 
 def _load_expected_targets(mount_env_names: Iterable[str]) -> list[dict[str, Any]]:
@@ -157,7 +157,7 @@ def _check_signal_path(
         )
     if not signal_path.startswith("gs://"):
         raise ValueError(f"{service}:{env_name} signal_path must be a gs:// URI: {signal_path}")
-    if allowed_prefixes and not signal_path.startswith(allowed_prefixes):
+    if not allowed_prefixes or not signal_path.startswith(allowed_prefixes):
         raise ValueError(
             f"{service}:{env_name} signal_path is outside allowed prefixes: {signal_path}"
         )
