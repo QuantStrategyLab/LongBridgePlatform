@@ -312,6 +312,7 @@ jobs:
 
       - name: Inspect the fixed configured HK archive date once
         env:
+          QSL_RUNTIME_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
           HK_APPROVED_CREDENTIALS_FILE: ${{ steps.fixed-auth.outputs.credentials_file_path }}
           # Context comparisons are case-insensitive; Python fixes exact source hash.
           HK_CONFIG_BINDING_MATCH: ${{ vars.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID == inputs.expected_source_binding_id }}
