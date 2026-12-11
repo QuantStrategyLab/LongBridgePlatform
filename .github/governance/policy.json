@@ -28,8 +28,29 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
-    "config/",
-    "release-overlays/",
-    "src/"
+    ".github/scripts/",
+    "Dockerfile",
+    "src/longbridge_platform/application/execution_service.py",
+    "src/longbridge_platform/application/rebalance_service.py",
+    "src/longbridge_platform/application/runtime_broker_adapters.py",
+    "src/longbridge_platform/application/paper_execution_command_consumer.py",
+    "src/longbridge_platform/application/runtime_control_client.py",
+    "src/longbridge_platform/application/longbridge_execution.py",
+    "src/longbridge_platform/application/durable_execution_commands.py",
+    "src/longbridge_platform/application/local_admission_preflight.py",
+    "src/longbridge_platform/application/plain_dca_paper_scheduler.py",
+    "src/longbridge_platform/application/v7_paper_application.py",
+    "src/longbridge_platform/application/oauth2_readonly.py",
+    "src/longbridge_platform/decision_mapper.py",
+    "src/longbridge_platform/runtime_execution_policy.py",
+    "src/longbridge_platform/runtime_wiring.py",
+    "src/longbridge_platform/runtime_config_support.py",
+    "src/longbridge_platform/http_routes.py",
+    "src/longbridge_platform/entrypoints/cloud_run.py",
+    "scripts/build_cloud_run_env_sync_plan.py",
+    "scripts/paper_executor_grant.py",
+    "scripts/stop_hk_runtime.py",
+    "scripts/refresh_longport_access_token.py",
+    "scripts/v7_paper_application_http.py"
   ]
 }
