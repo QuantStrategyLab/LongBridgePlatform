@@ -94,7 +94,7 @@ PROBE_CANDIDATES = (
 SGHK_SNAPSHOT_CANDIDATE = admission.APPROVED_SGHK_ACCOUNT_SNAPSHOT_CANDIDATE
 HK_PROBE_DIAGNOSTICS_CANDIDATE = admission.APPROVED_HK_PROBE_DIAGNOSTICS_CANDIDATE
 STOCK_INVENTORY_CANDIDATE = admission.APPROVED_SGHK_STOCK_INVENTORY_CANDIDATE
-SGHK_PREFIX = "gs://qsl-runtime-logs-shared/longbridge/account_snapshots"
+SGHK_PREFIX = "gs://example-runtime-bucket/longbridge/account_snapshots"
 STAGED_SOURCE_REVISION = "longbridge-quant-paper-service-r36423178119"
 STAGED_SOURCE_IMAGE = (
     "asia-east1-docker.pkg.dev/synthetic-project/images/longbridgeplatform/paper-service"

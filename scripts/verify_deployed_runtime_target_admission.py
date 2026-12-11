@@ -526,7 +526,8 @@ def history_update(
         raise AdmissionError("history settings are invalid", reason='source_settings_invalid') from None
     if prefix != values["ACCOUNT_HISTORY_GCS_PREFIX"]:
         raise AdmissionError("history settings are invalid", reason='source_settings_invalid')
-    if allow_sghk and prefix != "gs://qsl-runtime-logs-shared/longbridge/account_snapshots":
+    runtime_bucket = os.environ.get("QSL_RUNTIME_BUCKET", "")
+    if allow_sghk and prefix != f"gs://{runtime_bucket}/longbridge/account_snapshots":
         raise AdmissionError("history settings are not admitted for this candidate", reason='source_settings_invalid')
     return values
 

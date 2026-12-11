@@ -20,7 +20,7 @@ END = START + timedelta(minutes=5)
 NOW = START + timedelta(days=2)
 BINDING = "a" * 64
 PREFIX = "longbridge/account_snapshots/hk/" + BINDING + "/"
-BUCKET = "qsl-runtime-logs-shared"
+BUCKET = "example-runtime-bucket"
 
 
 @pytest.fixture(autouse=True)

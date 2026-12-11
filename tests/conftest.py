@@ -7,6 +7,7 @@ import pytest
 _network = pytest.MonkeyPatch()
 for _key, _value in {
     "GCP_PROJECT_ID": "fake-project",
+    "QSL_RUNTIME_BUCKET": "example-runtime-bucket",
     "GCP_WORKLOAD_IDENTITY_PROVIDER": "projects/123456789012/locations/global/workloadIdentityPools/github-actions/providers/github-main",
     "GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT": "longbridge-platform-deploy@fake-project.iam.gserviceaccount.com",
     "GCP_RUNTIME_SERVICE_ACCOUNT": "longbridge-platform-runtime@fake-project.iam.gserviceaccount.com",

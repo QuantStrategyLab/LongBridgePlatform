@@ -173,7 +173,7 @@ def test_build_cloud_run_env_sync_plan_legacy_mode_uses_shared_env():
         "LONGBRIDGE_MARKET": "US",
         "LONGBRIDGE_MARKET_TIMEZONE": "America/New_York",
         "EXECUTION_REPORT_GCS_URI": "gs://runtime/execution-reports",
-        "LIFECYCLE_PERFORMANCE_BUCKET": "gs://qsl-runtime-logs-shared/strategy-lifecycle/v1",
+        "LIFECYCLE_PERFORMANCE_BUCKET": "gs://example-runtime-bucket/strategy-lifecycle/v1",
         "GOOGLE_CLOUD_PROJECT": "unit-test-project",
         "LONGBRIDGE_DURABLE_EXECUTION_COMMAND_PAPER_ENABLED": "true",
         "LONGBRIDGE_DURABLE_EXECUTION_COMMAND_PAPER_CONSUMER_ENABLED": "true",
@@ -200,7 +200,7 @@ def test_build_cloud_run_env_sync_plan_legacy_mode_uses_shared_env():
     assert target["env"]["EXECUTION_REPORT_GCS_URI"] == "gs://runtime/execution-reports"
     assert target["env"]["GOOGLE_CLOUD_PROJECT"] == "unit-test-project"
     assert target["env"]["LIFECYCLE_PERFORMANCE_BUCKET"] == (
-        "gs://qsl-runtime-logs-shared/strategy-lifecycle/v1"
+        "gs://example-runtime-bucket/strategy-lifecycle/v1"
     )
     assert target["env"]["LONGBRIDGE_DURABLE_EXECUTION_COMMAND_PAPER_ENABLED"] == "true"
     assert target["env"]["LONGBRIDGE_DURABLE_EXECUTION_COMMAND_PAPER_CONSUMER_ENABLED"] == "true"

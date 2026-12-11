@@ -44,7 +44,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Context comparisons are case-insensitive; Python fixes exact source hash.
           HK_CONFIG_BINDING_MATCH: ${{ vars.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID == inputs.expected_source_binding_id }}
-          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == 'gs://qsl-runtime-logs-shared/longbridge/account_snapshots' }}
+          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == format('gs://{0}/longbridge/account_snapshots', secrets.QSL_DIGEST_BUCKET) }}
         run: |
           set -euo pipefail
           # Binding stays in the GitHub event and process memory, never workflow env/run text.
@@ -283,7 +283,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Context comparisons are case-insensitive; Python fixes exact source hash.
           HK_CONFIG_BINDING_MATCH: ${{ vars.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID == inputs.expected_source_binding_id }}
-          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == 'gs://qsl-runtime-logs-shared/longbridge/account_snapshots' }}
+          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == format('gs://{0}/longbridge/account_snapshots', secrets.QSL_DIGEST_BUCKET) }}
         run: python3 "$RUNNER_TEMP/hk-archive-preflight.py" after_checkout
 
       - name: Set up the existing pinned uv action
@@ -298,7 +298,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Context comparisons are case-insensitive; Python fixes exact source hash.
           HK_CONFIG_BINDING_MATCH: ${{ vars.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID == inputs.expected_source_binding_id }}
-          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == 'gs://qsl-runtime-logs-shared/longbridge/account_snapshots' }}
+          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == format('gs://{0}/longbridge/account_snapshots', secrets.QSL_DIGEST_BUCKET) }}
         run: python3 "$RUNNER_TEMP/hk-archive-preflight.py" after_checkout
 
       - name: Authenticate using the existing fixed HK WIF identity
@@ -312,10 +312,11 @@ jobs:
 
       - name: Inspect the fixed configured HK archive date once
         env:
+          QSL_RUNTIME_BUCKET: ${{ secrets.QSL_DIGEST_BUCKET }}
           HK_APPROVED_CREDENTIALS_FILE: ${{ steps.fixed-auth.outputs.credentials_file_path }}
           # Context comparisons are case-insensitive; Python fixes exact source hash.
           HK_CONFIG_BINDING_MATCH: ${{ vars.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID == inputs.expected_source_binding_id }}
-          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == 'gs://qsl-runtime-logs-shared/longbridge/account_snapshots' }}
+          HK_CONFIG_PREFIX_MATCH: ${{ vars.ACCOUNT_HISTORY_GCS_PREFIX == format('gs://{0}/longbridge/account_snapshots', secrets.QSL_DIGEST_BUCKET) }}
         if: success() && steps.preflight.outputs.validated == 'true' && steps.checked-source.outputs.validated == 'true'
         run: |
           set -euo pipefail

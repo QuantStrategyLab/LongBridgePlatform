@@ -456,11 +456,11 @@ assert "needs: approve-live-traffic" in sg_snapshot.split("    steps:", 1)[0]
 assert "needs.approve-live-traffic.result == 'success'" in sg_snapshot.split("    steps:", 1)[0]
 assert job.index("name: Validate image-only dispatch") < job.index("uses: google-github-actions/auth@")
 assert job.index("name: Verify exact image-only source") < job.index("uses: google-github-actions/auth@")
-# Only the service selector, protected WIF identity and immutable overlay inputs are allowed;
+# Only the service selector, protected WIF identity, the runtime bucket name and immutable overlay inputs are allowed;
 # broker and runtime credentials remain outside this isolated job.
 assert re.findall(r"secrets\.([A-Z_]+)", job) == [
     "NOTIFICATION_OVERLAY_BASE_DIGEST", "NOTIFICATION_OVERLAY_IMAGE_DIGEST",
-    "NOTIFICATION_OVERLAY_BUILD_ID", "NOTIFICATION_OVERLAY_PAYLOAD_DIGEST", "CLOUD_RUN_SERVICE",
+    "NOTIFICATION_OVERLAY_BUILD_ID", "NOTIFICATION_OVERLAY_PAYLOAD_DIGEST", "QSL_DIGEST_BUCKET", "CLOUD_RUN_SERVICE",
     "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_WORKLOAD_IDENTITY_SERVICE_ACCOUNT",
 ]
 assert "scripts/verify_deployed_runtime_target_admission.py" in job
@@ -586,7 +586,7 @@ def base_env():
 def hk_retained_history():
     return {
         "ACCOUNT_HISTORY_RECORDING_ENABLED": "true",
-        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://qsl-runtime-logs-shared/longbridge/account_snapshots",
+        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://example-runtime-bucket/longbridge/account_snapshots",
         "ACCOUNT_HISTORY_TARGET_ID": "hk",
         "ACCOUNT_HISTORY_EXPECTED_SCOPE": "HK",
     }
@@ -796,6 +796,7 @@ else:
         path.write_text(stub)
         path.chmod(0o700)
     base = {
+        "QSL_RUNTIME_BUCKET": "example-runtime-bucket",
         "PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "STUB_LOG": str(log),
         "DEPLOYMENT_MODE": "image-only-no-traffic", "WORKFLOW_TARGET": "PAPER",
         "APPROVED_REF": "main", "SOURCE_COMMIT": "a" * 40,
@@ -836,7 +837,7 @@ else:
     }
     sghk_history = {
         "ACCOUNT_HISTORY_RECORDING_ENABLED": "true",
-        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://qsl-runtime-logs-shared/longbridge/account_snapshots",
+        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://example-runtime-bucket/longbridge/account_snapshots",
     }
 
     def execute(**overrides):
