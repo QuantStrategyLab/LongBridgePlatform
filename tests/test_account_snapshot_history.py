@@ -56,7 +56,7 @@ def test_produced_history_is_accepted_by_existing_consumer_validator():
         [{"currency": "USD", "available_cash": "20", "frozen_cash": "0", "settling_cash": "0"}, {"currency": "HKD", "available_cash": "30", "frozen_cash": "0", "settling_cash": "0"}, {"currency": "SGD", "available_cash": "4", "frozen_cash": "0", "settling_cash": "0"}],
         now, now,
     )
-    consumer_config = history._Config("longbridge-prod", "asia-east1", "service", "https://service.run.app", "gs://synthetic-runtime-logs/longbridge/account_snapshots", "qsl-runtime-logs-shared", "longbridge/account_snapshots", "hk", "HK", binding_id, "job", "resource")
+    consumer_config = history._Config("longbridge-prod", "asia-east1", "service", "https://service.run.app", "gs://synthetic-runtime-logs/longbridge/account_snapshots", "example-runtime-bucket", "longbridge/account_snapshots", "hk", "HK", binding_id, "job", "resource")
     payload = json.loads(body)
     candidate = {"name": uri.removeprefix("gs://synthetic-runtime-logs/")}
     history._validate_history_object(payload, consumer_config, candidate, now, now)

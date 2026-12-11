@@ -202,6 +202,7 @@ jobs:
       OVERLAY_PAYLOAD_DIGEST: ${{ secrets.NOTIFICATION_OVERLAY_PAYLOAD_DIGEST }}
       ACCOUNT_HISTORY_RECORDING_ENABLED: ${{ inputs.account_history_recording_enabled }}
       ACCOUNT_HISTORY_GCS_PREFIX: ${{ inputs.account_history_gcs_prefix }}
+      QSL_RUNTIME_BUCKET: ${{ vars.QSL_RUNTIME_BUCKET }}
       ACCOUNT_HISTORY_TARGET_ID: ${{ inputs.account_history_target_id }}
       ACCOUNT_HISTORY_EXPECTED_SCOPE: ${{ inputs.account_history_expected_scope }}
       ACCOUNT_SNAPSHOT_ENABLED_INPUT: ${{ inputs.account_snapshot_enabled }}
@@ -319,7 +320,7 @@ jobs:
             if [ "${ACCOUNT_HISTORY_RECORDING_ENABLED}" != "true" ] \
               || [ "${ACCOUNT_HISTORY_TARGET_ID}" != "${expected_target}" ] \
               || [ "${ACCOUNT_HISTORY_EXPECTED_SCOPE}" != "${WORKFLOW_TARGET}" ] \
-              || [ "${ACCOUNT_HISTORY_GCS_PREFIX}" != "gs://qsl-runtime-logs-shared/longbridge/account_snapshots" ]; then
+              || [ "${ACCOUNT_HISTORY_GCS_PREFIX}" != "gs://${QSL_RUNTIME_BUCKET:-}/longbridge/account_snapshots" ]; then
               echo "History settings do not match the approved account." >&2
               exit 1
             fi
@@ -481,7 +482,7 @@ jobs:
             && [ "${ACCOUNT_HISTORY_RECORDING_ENABLED}" = "true" ] \
             && [ "${ACCOUNT_HISTORY_TARGET_ID}" = "${expected_sghk_target}" ] \
             && [ "${ACCOUNT_HISTORY_EXPECTED_SCOPE}" = "${WORKFLOW_TARGET}" ] \
-            && [ "${ACCOUNT_HISTORY_GCS_PREFIX}" = "gs://qsl-runtime-logs-shared/longbridge/account_snapshots" ] \
+            && [ "${ACCOUNT_HISTORY_GCS_PREFIX}" = "gs://${QSL_RUNTIME_BUCKET:-}/longbridge/account_snapshots" ] \
             && [ "${SOURCE_COMMIT}" = "${approved_sghk_snapshot_candidate}" ]; then
             image_mode=account-history
           elif [ "${WORKFLOW_TARGET}" = "HK" ] && [ "${history_count}" -eq 0 ] \
@@ -1758,6 +1759,7 @@ jobs:
         env:
           SYNC_PLAN_JSON: ${{ steps.strategy_requirements.outputs.sync_plan_json }}
           STRATEGY_PLUGIN_MOUNT_ENV_NAMES: LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON
+          QSL_RUNTIME_BUCKET: ${{ vars.QSL_RUNTIME_BUCKET }}
         run: |
           set -euo pipefail
           python3 scripts/verify_cloud_run_strategy_plugin_mounts.py

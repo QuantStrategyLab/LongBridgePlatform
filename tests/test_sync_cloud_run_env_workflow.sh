@@ -586,7 +586,7 @@ def base_env():
 def hk_retained_history():
     return {
         "ACCOUNT_HISTORY_RECORDING_ENABLED": "true",
-        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://qsl-runtime-logs-shared/longbridge/account_snapshots",
+        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://example-runtime-bucket/longbridge/account_snapshots",
         "ACCOUNT_HISTORY_TARGET_ID": "hk",
         "ACCOUNT_HISTORY_EXPECTED_SCOPE": "HK",
     }
@@ -796,6 +796,7 @@ else:
         path.write_text(stub)
         path.chmod(0o700)
     base = {
+        "QSL_RUNTIME_BUCKET": "example-runtime-bucket",
         "PATH": f"{root}:/usr/bin:/bin", "HOME": str(root), "STUB_LOG": str(log),
         "DEPLOYMENT_MODE": "image-only-no-traffic", "WORKFLOW_TARGET": "PAPER",
         "APPROVED_REF": "main", "SOURCE_COMMIT": "a" * 40,
@@ -836,7 +837,7 @@ else:
     }
     sghk_history = {
         "ACCOUNT_HISTORY_RECORDING_ENABLED": "true",
-        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://qsl-runtime-logs-shared/longbridge/account_snapshots",
+        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://example-runtime-bucket/longbridge/account_snapshots",
     }
 
     def execute(**overrides):

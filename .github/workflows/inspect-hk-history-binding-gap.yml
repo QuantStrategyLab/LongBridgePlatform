@@ -42,6 +42,7 @@ jobs:
           SERVICE: ${{ secrets.CLOUD_RUN_SERVICE }}
           REGION: ${{ vars.CLOUD_RUN_REGION }}
           TOKEN_SECRET: ${{ vars.LONGPORT_SECRET_NAME }}
+          QSL_RUNTIME_BUCKET: ${{ vars.QSL_RUNTIME_BUCKET }}
         run: |
           set -euo pipefail
           printf '::add-mask::%s\n' "$EXPECTED_BINDING"
@@ -138,13 +139,13 @@ jobs:
           from google.cloud import storage
           client = storage.Client(project=project)
           prefix = "longbridge/account_snapshots/hk/"
-          iterator = client.list_blobs("qsl-runtime-logs-shared", prefix=prefix, delimiter="/")
+          iterator = client.list_blobs(os.environ["QSL_RUNTIME_BUCKET"], prefix=prefix, delimiter="/")
           _ = list(iterator)
           folders = sorted(getattr(iterator, "prefixes", []) or [])
           print("hk_binding_folder_count=" + str(len(folders)))
           today = datetime.now(timezone.utc).date().isoformat()
           expected_prefix = f"{prefix}{expected}/{today}/"
-          expected_blobs = list(client.list_blobs("qsl-runtime-logs-shared", prefix=expected_prefix, max_results=5))
+          expected_blobs = list(client.list_blobs(os.environ["QSL_RUNTIME_BUCKET"], prefix=expected_prefix, max_results=5))
           print("expected_binding_objects_today=" + str(len(expected_blobs)))
           sibling_with_today = 0
           sibling_ids_today = []
@@ -153,7 +154,7 @@ jobs:
               if binding == expected:
                   continue
               day_prefix = f"{folder}{today}/"
-              found = list(client.list_blobs("qsl-runtime-logs-shared", prefix=day_prefix, max_results=3))
+              found = list(client.list_blobs(os.environ["QSL_RUNTIME_BUCKET"], prefix=day_prefix, max_results=3))
               if found:
                   sibling_with_today += 1
                   sibling_ids_today.append(binding)
@@ -162,7 +163,7 @@ jobs:
                   print("sibling_object_names=" + json.dumps(names))
           print("sibling_bindings_with_objects_today=" + str(sibling_with_today))
           print("sibling_binding_ids_today=" + json.dumps(sibling_ids_today))
-          sg_iterator = client.list_blobs("qsl-runtime-logs-shared", prefix="longbridge/account_snapshots/sg/", delimiter="/")
+          sg_iterator = client.list_blobs(os.environ["QSL_RUNTIME_BUCKET"], prefix="longbridge/account_snapshots/sg/", delimiter="/")
           _ = list(sg_iterator)
           print("sg_binding_folder_count=" + str(len(sorted(getattr(sg_iterator, "prefixes", []) or []))))
 

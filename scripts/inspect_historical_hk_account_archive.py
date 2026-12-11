@@ -9,6 +9,7 @@ historical evidence only, never a current-health or original-request receipt.
 from __future__ import annotations
 
 import hashlib
+import os
 import math
 import re
 import time
@@ -28,7 +29,7 @@ _GENERATION = re.compile(r"^[1-9][0-9]{0,19}$")
 _ARCHIVE_FILENAME = re.compile(
     r"^(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9][0-9]{6}Z\.json$"
 )
-_BUCKET = "qsl-runtime-logs-shared"
+_BUCKET = os.environ.get("QSL_RUNTIME_BUCKET", "")
 _PREFIX_PATH = "longbridge/account_snapshots"
 
 

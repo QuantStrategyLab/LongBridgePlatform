@@ -109,7 +109,7 @@ _close = _helpers._close
 
 
 _EXPECTED_TARGETS = {"paper": ("PAPER", "paper"), "hk": ("HK", "live"), "sg": ("SG", "live")}
-_EXPECTED_GCS_PREFIX = "gs://qsl-runtime-logs-shared/longbridge/account_snapshots"
+_EXPECTED_GCS_PREFIX = f"gs://{os.environ.get('QSL_RUNTIME_BUCKET', '')}/longbridge/account_snapshots"
 SCHEDULER_SERVICE_ACCOUNT = os.environ.get("GCP_SCHEDULER_SERVICE_ACCOUNT", "")
 WAIT_SECONDS = 180.0
 POLL_SECONDS = 5.0
