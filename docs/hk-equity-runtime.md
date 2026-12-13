@@ -10,7 +10,6 @@ QuantStrategyLab 现有平台仓库里，能做港股股票交易运行时接入
 | `InteractiveBrokersPlatform` | 可接入。IBKR 需要账户有港股/SEHK 交易与行情权限。 | 在对应仓库单独接入。 |
 | `CharlesSchwabPlatform` | 不适合作为港股交易入口。 | 保持 US equity 边界，不改。 |
 | `FirstradePlatform` | 不适合作为港股交易入口。 | 保持 US equity 边界，不改。 |
-| `BinancePlatform` | 加密货币平台，不是港股股票交易入口。 | 不改。 |
 
 ## 运行时设计
 
