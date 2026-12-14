@@ -29,6 +29,7 @@
     ".github/workflows/",
     ".github/governance/",
     ".github/scripts/",
+    "qsl.toml",
     "Dockerfile",
     "config/",
     "scripts/paper_executor_grant.py",
