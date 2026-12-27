@@ -24,6 +24,8 @@ Public inventory: [`config/runtime_targets.manifest.json`](../config/runtime_tar
 | hk | `longbridge-hk` | `longbridge-quant-hk-service` | `longport-token-hk` | `longport-app-key-hk` | `longport-app-secret-hk` |
 | sg | `longbridge-sg` | `longbridge-quant-sg-service` | `longport-token-sg` | `longport-app-key-sg` | `longport-app-secret-sg` |
 
+The weekly paper refresh runs in the GitHub Environment `longbridge-paper-token`: `main` only, no reviewer, three Google Cloud variables and no secrets.
+
 Runtime wiring (Actions deploy + Cloud Run):
 
 - Env vars `LONGPORT_SECRET_NAME` / `LONGPORT_APP_KEY_SECRET_NAME` / `LONGPORT_APP_SECRET_SECRET_NAME` point at the SM **names** above (per Environment / deploy inputs).
