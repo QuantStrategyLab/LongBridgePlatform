@@ -46,6 +46,8 @@ jobs:
     if: github.repository == 'QuantStrategyLab/LongBridgePlatform' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The variables live in GitHub Environments. The paper one has no reviewer, so the schedule can run unattended.
+    environment: ${{ (github.event_name == 'schedule' || inputs.target == 'paper') && 'longbridge-paper-token' || format('longbridge-{0}', inputs.target) }}
     permissions:
       contents: read
       id-token: write

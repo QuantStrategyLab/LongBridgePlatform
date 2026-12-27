@@ -144,3 +144,7 @@ def test_refresh_workflow_schedule_targets_paper_only():
     assert "FORCE: ${{ github.event_name == 'schedule' && 'false' || inputs.force }}" in workflow
     assert "REFRESH_THRESHOLD_DAYS: ${{ github.event_name == 'schedule' && '45' || inputs.refresh_threshold_days }}" in workflow
     assert "group: refresh-longport-token-${{ github.event_name == 'schedule' && 'paper' || inputs.target }}" in workflow
+    assert (
+        "environment: ${{ (github.event_name == 'schedule' || inputs.target == 'paper') "
+        "&& 'longbridge-paper-token' || format('longbridge-{0}', inputs.target) }}"
+    ) in workflow
