@@ -891,16 +891,8 @@ def emit_archived(env, *, now=None, read=None, store=None):
         persist_archived_report(report, env=env, store=store)
         count += 1
     if not count:
-        # Absence is not proof of a healthy no-run window. Preserve the existing
-        # archive producer's fail-closed schedule check for expected live runs.
-        schedule = env.get("DIGEST_NOTIFICATION_SCHEDULE_JSON")
-        if not schedule:
-            raise ValueError("candidate_source_absent")
-        from quant_platform_kit.common.runtime_heartbeat_policy import filter_due_targets
-        due, evaluated = filter_due_targets([json.loads(schedule)], since=start, now=end - timedelta(microseconds=1),
-            publication_grace=timedelta(0), warning_logger=lambda message: None)
-        if not evaluated or due:
-            raise ValueError("candidate_due_source_absent")
+        from .idle_window import require_idle_window
+        require_idle_window(env, target, start, end)
         # This is a proved idle window, with no invented run or event time.
         injected_store = store
         store = store or GCSNotificationStore(env.get("DIGEST_CANDIDATES_GCS_URI", ""))
