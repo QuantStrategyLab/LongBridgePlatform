@@ -149,6 +149,8 @@ uv run --no-sync python scripts/check_qpk_pin_consistency.py
 uv run --no-sync python -m pytest -q
 ```
 
+The [intraday quote probe](.github/workflows/probe-intraday-quotes.yml) observes PAPER quotes on a regular US session. It reads the existing PAPER credentials and never submits orders. Each window runs `scripts/probe_intraday_quotes.py --from HH:MM --until HH:MM --checkout <engine-checkout>` in New York time and prints `intraday-summary.json`. The job summary compares both windows with post-close replay. A null verdict means the evidence was incomplete.
+
 ## Useful docs
 
 - [Documentation index](docs/README.md)
