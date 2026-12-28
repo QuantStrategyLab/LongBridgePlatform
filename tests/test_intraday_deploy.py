@@ -131,7 +131,8 @@ def test_dispatch_and_idempotent_pair(cloud):
     workflow = Path(".github/workflows/deploy-intraday-paper.yml").read_text()
     for item in ("workflow_dispatch:", "refs/heads/main", "environment: longbridge-paper",
                  "persist-credentials: false", "python -m scripts.deploy_intraday",
-                 "secrets.INTRADAY_ACCOUNT", "secrets.INTRADAY_DEPLOY_PROVIDER", "secrets.INTRADAY_DEPLOYER"):
+                 "secrets.INTRADAY_ACCOUNT", "secrets.INTRADAY_IMAGE_REPOSITORY",
+                 "secrets.INTRADAY_DEPLOY_PROVIDER", "secrets.INTRADAY_DEPLOYER"):
         assert item in workflow
     cloud.deploy()
     assert len(cloud.states) == len(cloud.jobs) == 2
