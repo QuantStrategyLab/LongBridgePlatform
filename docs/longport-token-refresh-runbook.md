@@ -24,14 +24,14 @@ Public inventory: [`config/runtime_targets.manifest.json`](../config/runtime_tar
 | hk | `longbridge-hk` | `longbridge-quant-hk-service` | `longport-token-hk` | `longport-app-key-hk` | `longport-app-secret-hk` |
 | sg | `longbridge-sg` | `longbridge-quant-sg-service` | `longport-token-sg` | `longport-app-key-sg` | `longport-app-secret-sg` |
 
-The weekly paper refresh runs in the GitHub Environment `longbridge-paper-token`: `main` only, no reviewer, three Google Cloud variables and no secrets.
+The weekly paper refresh runs in the GitHub Environment `longbridge-paper-token`: `main` only, no reviewer, three Google Cloud variables and no permanent secrets. The rotate workflow uses the same environment for paper, and `longbridge-hk` or `longbridge-sg` for the other targets.
 
 Runtime wiring (Actions deploy + Cloud Run):
 
 - Env vars `LONGPORT_SECRET_NAME` / `LONGPORT_APP_KEY_SECRET_NAME` / `LONGPORT_APP_SECRET_SECRET_NAME` point at the SM **names** above (per Environment / deploy inputs).
 - **App Key / App Secret** are mounted into the revision as Cloud Run secret env refs (`LONGPORT_APP_KEY` / `LONGPORT_APP_SECRET` → `:latest`).
 - **Access Token** is **not** relied on as a static revision env value for broker auth: bootstrap reads SM `projects/.../secrets/<LONGPORT_SECRET_NAME>/versions/latest` via `quant_platform_kit.longbridge.auth.fetch_token_from_secret` (pinned QPK in `pyproject.toml`).
-- Manual portal-reset write path: [`.github/workflows/rotate-longport-secrets.yml`](../.github/workflows/rotate-longport-secrets.yml) (temporary repo secrets → SM versions). Deploy SA needs `roles/secretmanager.secretVersionAdder` on those secrets (HK was granted separately).
+- Manual portal-reset write path: [`.github/workflows/rotate-longport-secrets.yml`](../.github/workflows/rotate-longport-secrets.yml) (temporary environment secrets → SM versions). Deploy SA needs `roles/secretmanager.secretVersionAdder` on those secrets (HK was granted separately).
 
 Never log or commit secret **values**; this runbook only names resources.
 
@@ -94,9 +94,9 @@ Constraints this plan respects: no `independent_get` / ingress changes, no produ
 ## Emergency recovery (already proven on HK)
 
 1. Developer Portal: reset Access Token (and confirm App Key/Secret if needed) for that account.
-2. Set temporary repo secrets `ROTATE_LONGPORT_TOKEN` / `ROTATE_LONGPORT_APP_KEY` / `ROTATE_LONGPORT_APP_SECRET`.
+2. Set temporary secrets `ROTATE_LONGPORT_TOKEN` / `ROTATE_LONGPORT_APP_KEY` / `ROTATE_LONGPORT_APP_SECRET` in the target's environment (`gh secret set NAME --env ENVIRONMENT`): `longbridge-paper-token`, `longbridge-hk` or `longbridge-sg`. Never set them at repository level.
 3. Run **Rotate LongPort Secrets** with `target=paper|hk|sg`.
-4. Delete temporary repo secrets.
+4. Delete the three temporary secrets from that environment, also when the run failed.
 5. Re-run heartbeat / probe; if account-history source binding changes, update QRS expected binding (HK required this after rotate).
 
 ## Related code pointers
