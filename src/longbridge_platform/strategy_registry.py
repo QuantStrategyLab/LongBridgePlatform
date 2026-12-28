@@ -1,29 +1,20 @@
 from __future__ import annotations
 
 from us_equity_strategies import (
-    get_platform_runtime_adapter as get_us_platform_runtime_adapter,
-    get_runtime_enabled_profiles as get_us_runtime_enabled_profiles,
-    get_strategy_catalog as get_us_strategy_catalog,
+    get_platform_runtime_adapter,
+    get_runtime_enabled_profiles,
+    get_strategy_catalog,
 )
 from us_equity_strategies.runtime_adapters import (
-    describe_platform_runtime_requirements as describe_us_platform_runtime_requirements,
+    describe_platform_runtime_requirements as describe_platform_runtime_requirements,
 )
 from us_equity_strategies.v7_soxl_profile import (
     SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE as V7_LONGTERM_COMPOUNDING_PROFILE,
-)
-from hk_equity_strategies import (
-    get_platform_runtime_adapter as get_hk_platform_runtime_adapter,
-    get_runtime_enabled_profiles as get_hk_runtime_enabled_profiles,
-    get_strategy_catalog as get_hk_strategy_catalog,
-)
-from hk_equity_strategies.runtime_adapters import (
-    describe_platform_runtime_requirements as describe_hk_platform_runtime_requirements,
 )
 
 from quant_platform_kit.common.strategies import (
     PlatformCapabilityMatrix,
     PlatformStrategyPolicy,
-    StrategyCatalog,
     StrategyDefinition,
     StrategyMetadata,
     US_EQUITY_DOMAIN,
@@ -37,68 +28,14 @@ from quant_platform_kit.common.strategies import (
 )
 
 LONGBRIDGE_PLATFORM = "longbridge"
-HK_EQUITY_DOMAIN = "hk_equity"
 
 PLATFORM_SUPPORTED_DOMAINS: dict[str, frozenset[str]] = {
-    LONGBRIDGE_PLATFORM: frozenset({US_EQUITY_DOMAIN, HK_EQUITY_DOMAIN}),
+    LONGBRIDGE_PLATFORM: frozenset({US_EQUITY_DOMAIN}),
 }
 
 
-def _merge_strategy_catalogs(*catalogs: StrategyCatalog) -> StrategyCatalog:
-    definitions: dict[str, StrategyDefinition] = {}
-    metadata: dict[str, StrategyMetadata] = {}
-    compatible_platforms: dict[str, frozenset[str]] = {}
-    profile_aliases: dict[str, str] = {}
-    for catalog in catalogs:
-        for profile, definition in catalog.definitions.items():
-            if profile in definitions and definitions[profile] != definition:
-                raise ValueError(f"Duplicate strategy definition for profile {profile!r}")
-            definitions[profile] = definition
-        for profile, value in catalog.metadata.items():
-            if profile in metadata and metadata[profile] != value:
-                raise ValueError(f"Duplicate strategy metadata for profile {profile!r}")
-            metadata[profile] = value
-        for profile, platforms in catalog.compatible_platforms.items():
-            if profile in compatible_platforms and compatible_platforms[profile] != platforms:
-                raise ValueError(f"Duplicate strategy platform compatibility for profile {profile!r}")
-            compatible_platforms[profile] = platforms
-        for alias, profile in catalog.profile_aliases.items():
-            if alias in profile_aliases and profile_aliases[alias] != profile:
-                raise ValueError(f"Duplicate strategy alias {alias!r}")
-            profile_aliases[alias] = profile
-    return StrategyCatalog(
-        definitions=definitions,
-        metadata=metadata,
-        compatible_platforms=compatible_platforms,
-        profile_aliases=profile_aliases,
-    )
-
-
-def _canonical_profile(profile: str | None) -> str:
-    normalized = str(profile or "").strip().lower()
-    return STRATEGY_CATALOG.profile_aliases.get(normalized, normalized)
-
-
-def get_platform_runtime_adapter(profile: str | None, *, platform_id: str):
-    canonical_profile = _canonical_profile(profile)
-    if canonical_profile in HK_STRATEGY_PROFILES:
-        return get_hk_platform_runtime_adapter(canonical_profile, platform_id=platform_id)
-    return get_us_platform_runtime_adapter(canonical_profile, platform_id=platform_id)
-
-
-def describe_platform_runtime_requirements(profile: str | None, *, platform_id: str) -> dict[str, object]:
-    canonical_profile = _canonical_profile(profile)
-    if canonical_profile in HK_STRATEGY_PROFILES:
-        return describe_hk_platform_runtime_requirements(canonical_profile, platform_id=platform_id)
-    return describe_us_platform_runtime_requirements(canonical_profile, platform_id=platform_id)
-
-
-US_STRATEGY_CATALOG = get_us_strategy_catalog()
-HK_STRATEGY_CATALOG = get_hk_strategy_catalog()
-STRATEGY_CATALOG = _merge_strategy_catalogs(US_STRATEGY_CATALOG, HK_STRATEGY_CATALOG)
-US_STRATEGY_PROFILES = frozenset(US_STRATEGY_CATALOG.definitions)
-HK_STRATEGY_PROFILES = frozenset(HK_STRATEGY_CATALOG.definitions)
-LONGBRIDGE_ROLLOUT_ALLOWLIST = get_us_runtime_enabled_profiles() | get_hk_runtime_enabled_profiles()
+STRATEGY_CATALOG = get_strategy_catalog()
+LONGBRIDGE_ROLLOUT_ALLOWLIST = get_runtime_enabled_profiles()
 PLATFORM_CAPABILITY_MATRIX = PlatformCapabilityMatrix(
     platform_id=LONGBRIDGE_PLATFORM,
     supported_domains=PLATFORM_SUPPORTED_DOMAINS[LONGBRIDGE_PLATFORM],
@@ -122,7 +59,7 @@ PLATFORM_CAPABILITY_MATRIX = PlatformCapabilityMatrix(
     # Fractional / notional orders are NOT natively supported.
     # DCA profiles (ibit_smart_dca, nasdaq_sp500_smart_dca, etc.) run in
     # **compat mode**: each notional buy is converted to a minimum 1‑share
-    # (US) or 1‑lot (HK) order.  Orders below one unit price are deferred.
+    # order. Orders below one unit price are deferred.
     # Paper-verified 2026-06-29.
     supported_capabilities=frozenset(),
 )
@@ -134,7 +71,6 @@ _STRUCTURALLY_ELIGIBLE_STRATEGY_PROFILES = derive_eligible_profiles_for_platform
         platform_id=LONGBRIDGE_PLATFORM,
     ),
 )
-# Keep research-only and snapshot-scaffold HK profiles out of platform switch/status output.
 ELIGIBLE_STRATEGY_PROFILES = _STRUCTURALLY_ELIGIBLE_STRATEGY_PROFILES & LONGBRIDGE_ROLLOUT_ALLOWLIST
 LONGBRIDGE_ENABLED_PROFILES = derive_enabled_profiles_for_platform(
     STRATEGY_CATALOG,

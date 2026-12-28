@@ -48,48 +48,23 @@ on:
         type: string
         default: ""
       target:
-        description: "Legacy: configured or isolated verify targets. Image-only: exactly PAPER, HK, or SG."
+        description: "Legacy: configured or paper-command-verify. Image-only: exactly PAPER, HK, or SG."
         required: true
         type: choice
         default: configured
         options:
           - configured
-          - hk-verify
           - paper-command-verify
           - PAPER
           - HK
           - SG
-      cloud_run_region:
-        description: "Cloud Run region for hk-verify. Leave blank to use the longbridge-hk Environment value."
-        required: false
-        type: string
-      cloud_run_service:
-        description: "Cloud Run service for hk-verify."
-        required: false
-        type: string
-        default: longbridge-quant-hk-verify-service
-      longport_secret_name:
-        description: "LongPort token Secret Manager secret name for hk-verify."
-        required: false
-        type: string
-        default: longport-token-hk
-      longport_app_key_secret_name:
-        description: "LongPort app-key Secret Manager secret name for hk-verify."
-        required: false
-        type: string
-        default: longport-app-key-hk
-      longport_app_secret_secret_name:
-        description: "LongPort app-secret Secret Manager secret name for hk-verify."
-        required: false
-        type: string
-        default: longport-app-secret-hk
       deploy_image:
-        description: "Build and deploy the container image for hk-verify."
+        description: "Build and deploy the container image for paper-command-verify."
         required: true
         type: boolean
         default: true
       sync_env:
-        description: "Sync hk-verify Cloud Run environment variables."
+        description: "Sync paper-command-verify Cloud Run environment variables."
         required: true
         type: boolean
         default: true
@@ -708,11 +683,6 @@ jobs:
       QSL_ENABLE_CLOUD_RUN_AUTOMATION: ${{ vars.QSL_ENABLE_CLOUD_RUN_AUTOMATION }}
       CLOUD_RUN_CLEANUP_ENABLED: ${{ vars.CLOUD_RUN_CLEANUP_ENABLED }}
       WORKFLOW_TARGET: ${{ inputs.target || 'configured' }}
-      INPUT_CLOUD_RUN_REGION: ${{ inputs.cloud_run_region }}
-      INPUT_CLOUD_RUN_SERVICE: ${{ inputs.cloud_run_service }}
-      INPUT_LONGPORT_SECRET_NAME: ${{ inputs.longport_secret_name }}
-      INPUT_LONGPORT_APP_KEY_SECRET_NAME: ${{ inputs.longport_app_key_secret_name }}
-      INPUT_LONGPORT_APP_SECRET_SECRET_NAME: ${{ inputs.longport_app_secret_secret_name }}
       INPUT_DEPLOY_IMAGE: ${{ inputs.deploy_image }}
       INPUT_SYNC_ENV: ${{ inputs.sync_env }}
       INPUT_PAPER_COMMAND_VERIFY_SERVICE: ${{ inputs.paper_command_verify_service }}
@@ -851,7 +821,7 @@ jobs:
           }
 
           case "${WORKFLOW_TARGET:-configured}" in
-            configured|hk-verify|paper-command-verify) ;;
+            configured|paper-command-verify) ;;
             *) echo "Explicit configured targets require image-only-no-traffic mode." >&2; exit 1 ;;
           esac
 
@@ -885,19 +855,6 @@ jobs:
           fi
 
           if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] \
-            && [ "${WORKFLOW_TARGET:-configured}" = "hk-verify" ] \
-            && [ "${DEPLOYMENT_LABEL:-}" != "HK" ]; then
-            write_github_output \
-              "deploy_enabled=false" \
-              "env_sync_enabled=false" \
-              "traffic_shift_enabled=false" \
-              "scheduler_enabled_action=preserve" \
-              "enabled=false"
-            echo "Skipping ${DEPLOYMENT_LABEL} Cloud Run automation because hk-verify targets only the HK deployment." >&2
-            exit 0
-          fi
-
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] \
             && [ "${WORKFLOW_TARGET:-configured}" = "paper-command-verify" ] \
             && [ "${DEPLOYMENT_LABEL:-}" != "PAPER" ]; then
             write_github_output \
@@ -912,7 +869,7 @@ jobs:
           fi
 
           if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] \
-            && { [ "${WORKFLOW_TARGET:-configured}" = "hk-verify" ] || [ "${WORKFLOW_TARGET:-configured}" = "paper-command-verify" ]; }; then
+            && [ "${WORKFLOW_TARGET:-configured}" = "paper-command-verify" ]; then
             if [ "${INPUT_DEPLOY_IMAGE:-true}" = "true" ]; then
               deploy_enabled=true
             fi
@@ -1001,63 +958,6 @@ jobs:
           # The image admission check compares against the source of each
           # revision currently receiving production traffic.
           fetch-depth: 0
-
-      - name: Apply HK verify-only dispatch defaults
-        if: steps.config.outputs.enabled == 'true' && github.event_name == 'workflow_dispatch' && inputs.target == 'hk-verify'
-        run: |
-          set -euo pipefail
-
-          service="${INPUT_CLOUD_RUN_SERVICE:-longbridge-quant-hk-verify-service}"
-          region="${INPUT_CLOUD_RUN_REGION:-${CLOUD_RUN_REGION:-}}"
-          runtime_target="$(SERVICE="${service}" python3 - <<'PY'
-          import json
-          import os
-
-          print(
-              json.dumps(
-                  {
-                      "platform_id": "longbridge",
-                      "strategy_profile": "hk_global_etf_tactical_rotation",
-                      "deployment_selector": "hk-verify",
-                      "account_scope": "hk-verify",
-                      "execution_mode": "paper",
-                      "dry_run_only": True,
-                      "service_name": os.environ["SERVICE"],
-                  },
-                  separators=(",", ":"),
-              )
-          )
-          PY
-          )"
-
-          {
-            echo "CLOUD_RUN_SERVICE=${service}"
-            echo "ACCOUNT_REGION=HK"
-            echo "ACCOUNT_PREFIX=HK"
-            echo "RUNTIME_TARGET_JSON=${runtime_target}"
-            echo "LONGBRIDGE_DRY_RUN_ONLY=true"
-            echo "LONGBRIDGE_MARKET=HK"
-            echo "LONGBRIDGE_MARKET_CALENDAR=XHKG"
-            echo "LONGBRIDGE_MARKET_TIMEZONE=Asia/Hong_Kong"
-            echo "LONGBRIDGE_SYMBOL_SUFFIX=.HK"
-            echo "LONGBRIDGE_TRADING_CURRENCY=HKD"
-          } >> "$GITHUB_ENV"
-
-          if [ -n "${region}" ]; then
-            echo "CLOUD_RUN_REGION=${region}" >> "$GITHUB_ENV"
-          fi
-          if [ -n "${INPUT_LONGPORT_SECRET_NAME:-}" ]; then
-            echo "LONGPORT_SECRET_NAME=${INPUT_LONGPORT_SECRET_NAME}" >> "$GITHUB_ENV"
-          fi
-          if [ -n "${INPUT_LONGPORT_APP_KEY_SECRET_NAME:-}" ]; then
-            echo "LONGPORT_APP_KEY_SECRET_NAME=${INPUT_LONGPORT_APP_KEY_SECRET_NAME}" >> "$GITHUB_ENV"
-          fi
-          if [ -n "${INPUT_LONGPORT_APP_SECRET_SECRET_NAME:-}" ]; then
-            echo "LONGPORT_APP_SECRET_SECRET_NAME=${INPUT_LONGPORT_APP_SECRET_SECRET_NAME}" >> "$GITHUB_ENV"
-          fi
-          if [ "${INPUT_DEPLOY_IMAGE:-true}" != "true" ]; then
-            echo "CLOUD_RUN_ENV_SYNC_WAIT_FOR_COMMIT=false" >> "$GITHUB_ENV"
-          fi
 
       - name: Apply isolated paper-command verification defaults
         if: steps.config.outputs.enabled == 'true' && github.event_name == 'workflow_dispatch' && inputs.target == 'paper-command-verify'

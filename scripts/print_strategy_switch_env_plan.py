@@ -9,7 +9,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
 UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
-HES_SRC = ROOT.parent / "HkEquityStrategies" / "src"
 
 
 def _has_catalog_marker(candidate: Path, package_name: str, marker: str) -> bool:
@@ -28,16 +27,10 @@ def _should_add_local_src(candidate: Path) -> bool:
             "us_equity_strategies",
             "russell_top50_leader_rotation",
         )
-    if candidate == HES_SRC:
-        return _has_catalog_marker(
-            candidate,
-            "hk_equity_strategies",
-            "hk_global_etf_tactical_rotation",
-        )
     return True
 
 
-for candidate in (ROOT, ROOT / "src", QPK_SRC, UES_SRC, HES_SRC):
+for candidate in (ROOT, ROOT / "src", QPK_SRC, UES_SRC):
     if not _should_add_local_src(candidate):
         continue
     candidate_str = str(candidate)
@@ -47,7 +40,6 @@ for candidate in (ROOT, ROOT / "src", QPK_SRC, UES_SRC, HES_SRC):
 from quant_platform_kit.common.runtime_target import build_runtime_target  # noqa: E402
 from quant_platform_kit.common.strategies import derive_strategy_artifact_paths  # noqa: E402
 from longbridge_platform.strategy_registry import (  # noqa: E402
-    HK_EQUITY_DOMAIN,
     LONGBRIDGE_PLATFORM,
     STRATEGY_CATALOG,
     describe_platform_runtime_requirements,
@@ -55,29 +47,6 @@ from longbridge_platform.strategy_registry import (  # noqa: E402
     resolve_strategy_definition,
     resolve_strategy_metadata,
 )
-
-
-LONGBRIDGE_HK_MARKET_ENV: dict[str, str] = {
-    "LONGBRIDGE_MARKET": "HK",
-    "LONGBRIDGE_MARKET_CALENDAR": "XHKG",
-    "LONGBRIDGE_MARKET_TIMEZONE": "Asia/Hong_Kong",
-    "LONGBRIDGE_SYMBOL_SUFFIX": ".HK",
-    "LONGBRIDGE_TRADING_CURRENCY": "HKD",
-}
-
-HK_DRY_RUN_CHECKS = [
-    "Confirm LongBridge ACCOUNT_REGION/ACCOUNT_PREFIX point at the intended HK verify-only runtime identity.",
-    "Confirm HK market-data and trading permissions before evaluating the strategy.",
-    "Load market_history for all HK managed symbols with .HK/HKD mapping.",
-    "Preview orders only; keep LONGBRIDGE_DRY_RUN_ONLY=true until operator approval.",
-    "Verify integer-share sizing and broker lot-size behavior before any live order submission.",
-    "Verify HKD cash, reserved-cash policy, fees, notifications, and runtime report output.",
-]
-
-HK_BLOCKED_DRY_RUN_ACTIONS = [
-    "Do not submit live LongBridge orders while dry_run_only=true.",
-    "Do not remove HK market overrides when testing hk_equity profiles.",
-]
 
 
 def _feature_snapshot_filenames(profile: str, snapshot_contract_version: str | None) -> tuple[str, str]:
@@ -116,8 +85,6 @@ def build_switch_plan(
     requires_strategy_config_path = bool(runtime_requirements["requires_strategy_config_path"])
     config_source_policy = str(runtime_requirements.get("config_source_policy") or "none")
     normalized_region = (account_region or "").strip().upper()
-    if definition.domain == HK_EQUITY_DOMAIN and not normalized_region:
-        normalized_region = "HK"
     resolved_service_name = (
         service_name
         or (f"longbridge-quant-{normalized_region.lower()}-service" if normalized_region else None)
@@ -175,7 +142,6 @@ def build_switch_plan(
     remove_if_present: list[str] = []
     notes = [
         "Keep ACCOUNT_PREFIX and ACCOUNT_REGION aligned to the current paper, HK, or SG service identity.",
-        "For HK-equity deployments set LONGBRIDGE_MARKET=HK, or rely on ACCOUNT_REGION=HK to derive .HK/HKD/XHKG defaults.",
     ]
     dry_run_plan: dict[str, object] = {}
     if dry_run_only:
@@ -191,29 +157,6 @@ def build_switch_plan(
                 "Do not submit live orders while dry_run_only=true.",
             ],
         }
-    if definition.domain == HK_EQUITY_DOMAIN:
-        set_env.update(LONGBRIDGE_HK_MARKET_ENV)
-        set_env["LONGBRIDGE_DRY_RUN_ONLY"] = "true" if dry_run_only else "false"
-        dry_run_plan = {
-            "dry_run_only": dry_run_only,
-            "verify_only": dry_run_only,
-            "market": "HK",
-            "checks": HK_DRY_RUN_CHECKS,
-            "blocked_actions": HK_BLOCKED_DRY_RUN_ACTIONS if dry_run_only else [],
-        }
-        if dry_run_only:
-            dry_run_plan["workflow_dispatch"] = {
-                "workflow": "sync-cloud-run-env.yml",
-                "target": "hk-verify",
-                "cloud_run_service": resolved_service_name or "longbridge-quant-hk-verify-service",
-                "deploy_image": True,
-                "sync_env": True,
-            }
-        notes.append(
-            "HK-equity switch plans describe environment values; apply them through Cloud Run env sync or deployment."
-        )
-        if not dry_run_only:
-            notes.append("Use --dry-run-only for first HK runtime validation; live mode requires separate operator approval.")
 
     if not normalized_region:
         notes.append("Pass --account-region PAPER, HK, or SG if you want ACCOUNT_PREFIX/ACCOUNT_REGION placeholders filled in.")

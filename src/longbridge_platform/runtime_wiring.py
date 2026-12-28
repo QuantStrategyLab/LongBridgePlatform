@@ -241,12 +241,6 @@ LIMIT_BUY_PREMIUM_BY_SYMBOL = _load_limit_buy_premium_by_symbol('LONGBRIDGE_LIMI
 def t(key, **kwargs):
     return main.build_translator(main.NOTIFY_LANG)(key, **kwargs)
 
-def _build_notification_delivery_log_for_report(*, platform: str, strategy_profile: str, run_id: str, dry_run: bool, orders_previewed_count: int, delivery_events: list[dict]) -> dict:
-    events = [dict(event) for event in delivery_events if dict(event).get('delivery_status') == 'sent']
-    if not dry_run or orders_previewed_count <= 0 or (not events):
-        return {}
-    return {'notification_schema_version': 'hk_live_enablement_notification.v1', 'notification_event_type': 'hk_snapshot_live_enablement_dry_run', 'notification_correlation_id': str(run_id or ''), 'locales': ['en', 'zh-Hans'], 'profile': str(strategy_profile or ''), 'platform': str(platform or ''), 'validation_status': 'passed', 'orders_previewed': int(orders_previewed_count), 'delivery_events': events, 'notification_contains_profile': True, 'notification_contains_platform': True, 'notification_contains_validation_status': True, 'notification_contains_order_preview_summary': True, 'notification_redacts_sensitive_fields': True, 'redaction_policy': 'raw notification text is not persisted; only sha256 and length are recorded'}
-
 def _build_notification_delivery_summary(delivery_events: list[dict]) -> dict:
     safe_fields = ('sink', 'delivery_status', 'transport_acknowledged', 'error_type', 'compact_text_sha256', 'compact_text_length')
     events = [{key: event[key] for key in safe_fields if key in event} for event in (dict(item) for item in delivery_events)]

@@ -78,7 +78,7 @@ def test_strategy_profile_drift_is_reported():
     findings = drift.evaluate_target_drift(
         _manifest(),
         target_id="hk",
-        runtime_target_json=_target(strategy_profile="hk_global_etf_tactical_rotation"),
+        runtime_target_json=_target(strategy_profile="global_etf_rotation"),
     )
     assert [finding.code for finding in findings] == ["strategy_profile_mismatch"]
 
@@ -88,7 +88,7 @@ def test_strategy_profile_env_conflict_is_reported():
         _manifest(),
         target_id="hk",
         runtime_target_json=_target(),
-        strategy_profile_env="hk_global_etf_tactical_rotation",
+        strategy_profile_env="global_etf_rotation",
     )
     assert [finding.code for finding in findings] == ["strategy_profile_conflict"]
 
@@ -120,6 +120,6 @@ def test_checked_in_manifest_runs_clean_with_environment(monkeypatch, capsys):
     assert drift.main(["--target-id", "hk"]) == 0
     assert "manifest matches" in capsys.readouterr().out
 
-    monkeypatch.setenv("RUNTIME_TARGET_JSON", _target(strategy_profile="hk_global_etf_tactical_rotation"))
+    monkeypatch.setenv("RUNTIME_TARGET_JSON", _target(strategy_profile="global_etf_rotation"))
     assert drift.main(["--target-id", "hk"]) == 1
     assert "strategy_profile_mismatch" in capsys.readouterr().err

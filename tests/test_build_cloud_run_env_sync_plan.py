@@ -265,7 +265,7 @@ def test_build_cloud_run_env_sync_plan_requires_target_snapshot_in_per_service_m
     env = {
         **os.environ,
         "CLOUD_RUN_SERVICE_TARGETS_JSON": json.dumps(payload),
-        "LONGBRIDGE_FEATURE_SNAPSHOT_PATH": "gs://stale-paper/snapshot.csv",
+        "LONGBRIDGE_FEATURE_SNAPSHOT_PATH": "gs://example-stale-paper/snapshot.csv",
     }
 
     result = subprocess.run(
@@ -277,7 +277,7 @@ def test_build_cloud_run_env_sync_plan_requires_target_snapshot_in_per_service_m
 
     assert result.returncode != 0
     assert "longbridge-quant-live-mega-service:LONGBRIDGE_FEATURE_SNAPSHOT_PATH" in result.stderr
-    assert "gs://stale-paper/snapshot.csv" not in result.stderr
+    assert "gs://example-stale-paper/snapshot.csv" not in result.stderr
 
 
 def test_build_cloud_run_env_sync_plan_supports_per_service_targets():
@@ -295,7 +295,7 @@ def test_build_cloud_run_env_sync_plan_supports_per_service_targets():
         },
         "targets": [
             {
-                "service": "longbridge-quant-hk-verify-service",
+                "service": "synthetic-hk-service",
                 "account_prefix": "HK",
                 "cloud_scheduler_main_time": "10 16",
                 "runtime_target": json.loads(
@@ -303,7 +303,7 @@ def test_build_cloud_run_env_sync_plan_supports_per_service_targets():
                         "tqqq_growth_income",
                         deployment_selector="HK",
                         account_scope="HK",
-                        service_name="longbridge-quant-hk-verify-service",
+                        service_name="synthetic-hk-service",
                     )
                 ),
             },
@@ -334,7 +334,7 @@ def test_build_cloud_run_env_sync_plan_supports_per_service_targets():
     env = {
         **os.environ,
         "CLOUD_RUN_SERVICE_TARGETS_JSON": json.dumps(payload),
-        "LONGBRIDGE_FEATURE_SNAPSHOT_PATH": "gs://stale-paper/snapshot.csv",
+        "LONGBRIDGE_FEATURE_SNAPSHOT_PATH": "gs://example-stale-paper/snapshot.csv",
         "LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON": (
             '{"strategy_plugins":[{"strategy":"tqqq_growth_income",'
             '"plugin":"market_regime_control","enabled":true}]}'
@@ -352,26 +352,26 @@ def test_build_cloud_run_env_sync_plan_supports_per_service_targets():
     plan = json.loads(result.stdout)
     assert plan["mode"] == "per_service"
     by_service = {target["service_name"]: target for target in plan["targets"]}
-    hk_verify = by_service["longbridge-quant-hk-verify-service"]
+    hk_account = by_service["synthetic-hk-service"]
     live_mega = by_service["longbridge-quant-live-mega-service"]
 
-    assert hk_verify["env"]["ACCOUNT_PREFIX"] == "HK"
-    assert hk_verify["env"]["STRATEGY_PROFILE"] == "tqqq_growth_income"
-    assert hk_verify["env"]["LONGBRIDGE_MARKET"] == "HK"
-    assert hk_verify["env"]["LONGBRIDGE_TRADING_CURRENCY"] == "HKD"
-    assert hk_verify["env"]["LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON"] == (
+    assert hk_account["env"]["ACCOUNT_PREFIX"] == "HK"
+    assert hk_account["env"]["STRATEGY_PROFILE"] == "tqqq_growth_income"
+    assert hk_account["env"]["LONGBRIDGE_MARKET"] == "HK"
+    assert hk_account["env"]["LONGBRIDGE_TRADING_CURRENCY"] == "HKD"
+    assert hk_account["env"]["LONGBRIDGE_STRATEGY_PLUGIN_MOUNTS_JSON"] == (
         '{"strategy_plugins":[{"strategy":"tqqq_growth_income",'
         '"plugin":"market_regime_control","enabled":true}]}'
     )
-    assert hk_verify["scheduler"] == {
+    assert hk_account["scheduler"] == {
         "timezone": "Asia/Hong_Kong",
         "main_time": "10 16",
         "probe_time": "40 9,15",
         "precheck_time": "45 9",
     }
-    assert "LONGBRIDGE_FEATURE_SNAPSHOT_PATH" not in hk_verify["env"]
-    assert "LONGBRIDGE_FEATURE_SNAPSHOT_PATH" in hk_verify["remove_env_vars"]
-    assert "gs://stale-paper/snapshot.csv" not in json.dumps(hk_verify)
+    assert "LONGBRIDGE_FEATURE_SNAPSHOT_PATH" not in hk_account["env"]
+    assert "LONGBRIDGE_FEATURE_SNAPSHOT_PATH" in hk_account["remove_env_vars"]
+    assert "gs://example-stale-paper/snapshot.csv" not in json.dumps(hk_account)
 
     assert live_mega["env"]["ACCOUNT_PREFIX"] == "SG"
     assert live_mega["env"]["STRATEGY_PROFILE"] == "russell_top50_leader_rotation"

@@ -6,7 +6,6 @@
 - [LongBridge 每日运行投影](daily-runtime-projection.md)
 - [Configurable display names](display-names.md)
 - [Historical HK archive inspection](historical-hk-archive-inspection.md)
-- [LongBridge 港股运行时接入说明](hk-equity-runtime.md)
 - [LongPort Access Token durability (paper / HK / SG)](longport-token-refresh-runbook.md)
 - [LongBridge 纸面命令消费者](paper-execution-command-consumer.md)
 - [Paper strategy risk-state persistence](paper-strategy-risk-state.md)

@@ -1,29 +1,24 @@
 # LongBridgePlatform
 
-LongBridgePlatform is QuantStrategyLab's LongBridge execution runtime for US
-and HK equities. It takes strategy profiles produced by `UsEquityStrategies`
-and `HkEquityStrategies`, runs them through LongBridge-compatible broker
-connectivity, and applies regional dry-run/live controls before anything
-reaches a real order. It is an execution layer only: strategy research lives
-in the strategy repositories, and snapshot/validation artifacts come from the
-matching snapshot pipeline when a profile needs one.
-
-English | [简体中文](README.zh-CN.md)
+LongBridgePlatform runs US equity profiles from `UsEquityStrategies` through
+LongBridge broker connectivity and regional dry-run and live controls.
+It also reads balances, positions and account facts for the HK, SG and paper
+accounts and publishes daily reports.
 
 > Investing involves risk. This project does not provide investment advice and is for education, research, and engineering review only.
 
 ## What this repository is
 
-LongBridgePlatform is QuantStrategyLab's LongBridge execution layer for US and HK equities. It consumes strategy profiles and snapshot artifacts published by the strategy and snapshot repositories and translates them into LongBridge-compatible orders, notifications, and reconciliation reports.
+LongBridgePlatform is QuantStrategyLab's LongBridge execution layer for US equities. It consumes strategy profiles and snapshot artifacts published by the strategy and snapshot repositories and translates them into LongBridge-compatible orders, notifications, and reconciliation reports.
 
-Strategy research and eligibility decisions live outside this repository. Under the pinned HK strategy policy, no HK profiles are selectable and new selection of `hk_global_etf_tactical_rotation` and `hk_low_vol_dividend_quality_snapshot` is rejected (including dry-run switch plans), while historical catalog metadata and adapters remain available alongside active US strategy support.
+Strategy research and eligibility decisions live outside this repository.
 
 ## QSL architecture role
 
 - **Layer**: `runtime-platform`.
-- **Responsibility**: LongBridge US/HK execution runtime.
+- **Responsibility**: LongBridge US equity execution and account reporting.
 - **Owns**: LongBridge connectivity, regional runtime settings, dry-run/live controls.
-- **Consumes**: UsEquityStrategies, HkEquityStrategies, snapshot artifacts, QuantPlatformKit, QuantRuntimeSettings.
+- **Consumes**: UsEquityStrategies, snapshot artifacts, QuantPlatformKit, QuantRuntimeSettings.
 - **Must not**: own strategy research logic or store credentials in Git.
 
 ## Runtime boundary
@@ -154,7 +149,6 @@ The [intraday quote probe](.github/workflows/probe-intraday-quotes.yml) observes
 ## Useful docs
 
 - [Documentation index](docs/README.md)
-- [`docs/hk-equity-runtime.md`](docs/hk-equity-runtime.md)
 - [`docs/runtime-target-manifest.md`](docs/runtime-target-manifest.md): public runtime-target manifest contract, dynamic workflow matrix rendering, and Environment enablement boundary
 - [Configurable display names](docs/display-names.md)
 

@@ -60,7 +60,7 @@ Guard / Lifecycle / Heartbeat / Deploy（`sync-cloud-run-env.yml`）四个 workf
 
 ## 漂移防护（manifest ↔ Environment）
 
-结构校验只能证明 manifest 合法，不能证明它**真的**描述当前部署。`strategy_profile` 这类可变事实同时存在于公开 manifest 和 Environment `RUNTIME_TARGET_JSON` / `STRATEGY_PROFILE`，而且四个 matrix 都不消费它，手改一处、漏改另一处不会报错：HK 的 manifest 从 2026-09-20 引入起就写成 `hk_global_etf_tactical_rotation`，实际部署从 2026-07-30 起一直是 `tqqq_growth_income`。
+Manifest validation checks structure. Compare `strategy_profile` against the Environment values in `RUNTIME_TARGET_JSON` and `STRATEGY_PROFILE` to detect deployment drift.
 
 `Runtime Guard` 的每个目标 job 在认证云账号前运行：
 
@@ -168,9 +168,7 @@ these values in protected settings before executing a workflow; no resource or
 credential value is stored in this repository. Missing identities must fail
 validation, and configuration alone grants no operational authority.
 
-The HK metadata reader requires an explicit immutable `MetadataResources`
-configuration alongside its injected authorized session. Request-log and HK
-stop-result tools require `GCP_PROJECT_ID` in their process environment.
+The request-log reader requires `GCP_PROJECT_ID` in its process environment.
 `STRATEGY_PLUGIN_ALLOWED_SIGNAL_PREFIXES` supplies any additional approved
 plugin-signal prefixes; no project-specific bucket is a built-in fallback.
 
@@ -184,29 +182,6 @@ or renaming it. Each target includes `tag_preflight` with the versioned shared
 check, not a tag reservation or proof that a tagged probe is safe. An image-only
 plan can remain valid when a tag is impossible; a tagged caller must refuse that
 lifecycle. Existing paper and image-only workflows acquire no traffic authority.
-
-The HK notification canary vendors the QPK operator contract recorded in
-`scripts/vendor/cloud-run-tags-source.json`. Its allocation journal is private,
-uses the complete configured and observed tag inventory (including zero-percent
-entries), and binds the exact target, candidate and operation. A foreign or
-unknown occupied tag causes refusal; no alternate tag is searched after a
-collision. Short tags use the shared deterministic hash policy, including the
-one-character boundary. The canary always refuses nonpositive headroom and never
-selects the helper's optional micro-traffic lifecycle.
-
-Before its first cloud write the canary creates a separate mode-0600 operation
-claim next to its original private backup, persists its tag and candidate, and
-re-reads both the claim's content and file identity before every cloud mutation,
-including restoration. Exclusive creation prevents concurrent or restarted runs
-from replaying an uncertain operation, even when backup reuse was requested.
-Claims and reservations are intentionally retained after success or failure;
-this helper never deletes them or automatically resumes an ambiguous mutation.
-Existing configuration, etag, readiness, paused-job and terminal-request gates
-remain required. Restore only the owned tag and original scheduler URI after the
-existing terminal proof, then verify the complete original distribution and job
-configuration. Lost ownership or unverified restore requires operator
-reconciliation under separately approved scope. These checks do not make local
-ownership and cloud mutations atomic.
 
 ## Plain-DCA Phase 1 consumer binding
 

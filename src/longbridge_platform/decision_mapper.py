@@ -26,7 +26,6 @@ _SAFE_HAVEN_SYMBOLS = frozenset({"BOXX", "BIL"})
 _HK_SAFE_HAVEN_SYMBOLS = frozenset({"02800", "82800"})  # TraHK (HKD + RMB counters)
 _INCOME_SYMBOLS = frozenset({"QQQI", "SPYI"})
 _DEFAULT_MIN_TRADE_FLOOR = 100.0
-_DEFAULT_HK_LOT_SIZE = 100  # most HK stocks trade in lots of 100 shares
 _DEFAULT_REBALANCE_THRESHOLD_RATIO = 0.01
 _SNAPSHOT_DIAGNOSTIC_FIELDS = (
     "snapshot_manifest_price_as_of",

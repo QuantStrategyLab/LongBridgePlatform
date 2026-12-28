@@ -5,7 +5,7 @@ checkout SHA and lock-consistency checks. It compares the PR event's exact base 
 head commits, resolves each direct shared dependency from `pyproject.toml` and
 `uv.lock`, and reports every changed upstream production/other path separately from
 documentation, tests and CI/configuration. Supported repositories are explicitly
-allowlisted: QuantPlatformKit, UsEquityStrategies and HkEquityStrategies.
+allowlisted: QuantPlatformKit and UsEquityStrategies.
 
 The report uses a full Git tree diff, not a paginated GitHub compare response.
 Renames are represented as old and new paths so neither side disappears. Fixed

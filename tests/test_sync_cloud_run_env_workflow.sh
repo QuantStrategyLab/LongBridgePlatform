@@ -18,21 +18,15 @@ grep -Fq "inputs.target == 'SG' && 'longbridge-sg'" "$workflow_file"
 grep -Fq 'environment: longbridge-sg' "$workflow_file"
 grep -Fq 'environment: ${{ matrix.target.environment }}' "$workflow_file"
 grep -Fq 'target:' "$workflow_file"
-grep -Fq -- '- hk-verify' "$workflow_file"
 grep -Fq -- '- paper-command-verify' "$workflow_file"
 grep -Fq 'INPUT_DEPLOY_IMAGE: ${{ inputs.deploy_image }}' "$workflow_file"
-grep -Fq 'Apply HK verify-only dispatch defaults' "$workflow_file"
 grep -Fq 'Apply isolated paper-command verification defaults' "$workflow_file"
 grep -Fq 'paper-command-verify targets only the PAPER deployment' "$workflow_file"
 grep -Fq 'paper-command-verify requires a strategy profile, a dedicated command GCS URI, and a complete strategy release identity.' "$workflow_file"
 grep -Fq 'paper-command-verify command storage must not reuse the execution report URI or its prefix.' "$workflow_file"
 grep -Fq 'echo "RUNTIME_TARGET_ENABLED=false"' "$workflow_file"
 grep -Fq 'echo "LONGBRIDGE_DURABLE_EXECUTION_COMMAND_PAPER_CONSUMER_ENABLED=true"' "$workflow_file"
-grep -Fq 'hk-verify targets only the HK deployment' "$workflow_file"
-grep -Fq '"strategy_profile": "hk_global_etf_tactical_rotation"' "$workflow_file"
 grep -Fq 'echo "LONGBRIDGE_DRY_RUN_ONLY=true"' "$workflow_file"
-grep -Fq 'echo "LONGBRIDGE_MARKET=HK"' "$workflow_file"
-grep -Fq 'echo "LONGBRIDGE_SYMBOL_SUFFIX=.HK"' "$workflow_file"
 grep -Fq 'CLOUD_RUN_ENV_SYNC_WAIT_FOR_COMMIT: ${{ vars.CLOUD_RUN_ENV_SYNC_WAIT_FOR_COMMIT }}' "$workflow_file"
 grep -Fq 'CLOUD_SCHEDULER_LOCATION: ${{ vars.CLOUD_SCHEDULER_LOCATION }}' "$workflow_file"
 grep -Fq 'CLOUD_SCHEDULER_MAIN_TIME: ${{ vars.CLOUD_SCHEDULER_MAIN_TIME }}' "$workflow_file"
@@ -911,7 +905,7 @@ else:
         assert ["git", "archive", "HEAD"] in calls
         cases += 1
     for overrides in (
-        {"WORKFLOW_TARGET": "configured"}, {"WORKFLOW_TARGET": "hk-verify"},
+        {"WORKFLOW_TARGET": "configured"},
         {"WORKFLOW_TARGET": "paper-command-verify"}, {"WORKFLOW_TARGET": ""},
         {"DEPLOYMENT_MODE": "legacy"}, {"GITHUB_EVENT_NAME": "push"},
         {"APPROVED_REF": "other"}, {"APPROVED_REF": ""},
