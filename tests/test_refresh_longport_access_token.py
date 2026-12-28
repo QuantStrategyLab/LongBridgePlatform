@@ -148,3 +148,11 @@ def test_refresh_workflow_schedule_targets_paper_only():
         "environment: ${{ (github.event_name == 'schedule' || inputs.target == 'paper') "
         "&& 'longbridge-paper-token' || format('longbridge-{0}', inputs.target) }}"
     ) in workflow
+
+
+def test_rotate_workflow_uses_the_protected_environments():
+    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "rotate-longport-secrets.yml").read_text(encoding="utf-8")
+    assert (
+        "environment: ${{ inputs.target == 'paper' && 'longbridge-paper-token' "
+        "|| format('longbridge-{0}', inputs.target) }}"
+    ) in workflow
