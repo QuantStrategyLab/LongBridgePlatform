@@ -45,6 +45,27 @@ class Settings:
     page_size: int = 1000
     max_pages: int = 5
     charge_reads: int = 3  # Per process. An order without its charge is asked again by the next call.
+    trade_calls: int = 14
+
+
+class _TradeCalls(Calls):
+    """Book reads can wait across windows. A write must have room immediately."""
+
+    def __init__(self, context, limit):
+        super().__init__(context)
+        require(type(limit) is int and limit > 0, "trade_calls")
+        self.limit = limit
+
+    def room(self, count, priority=False):
+        while True:
+            now = self.clock()
+            while self.times and now - self.times[0] >= self.period:
+                self.times.popleft()
+            if len(self.times) + count <= self.limit:
+                return
+            if not priority:
+                raise Deferred
+            self.pause(self.times[count - self.limit - 1] + self.period - now + .001)
 
 
 def _read(fn):
@@ -86,7 +107,7 @@ def _movement(row, at, seen, suffix):
 class PortfolioBroker:
     def __init__(self, trade, quotes, settings: Settings, *, now=lambda: datetime.now(timezone.utc), state=None):
         self.cfg, self.zone, self.now = settings, ZoneInfo(settings.timezone), now
-        self.trade, self.market = Calls(trade), Calls(quotes, quotes=True)
+        self.trade, self.market = _TradeCalls(trade, settings.trade_calls), Calls(quotes, quotes=True)
         self.trade.priority = self.market.priority = True
         self._asked, self._accounts, self._evidence, self._quoted = set(), 0, 0, False
         self.capabilities = Capabilities(settings.echoes_tag, "next_day", D(1), frozenset({"limit"}),
@@ -128,12 +149,8 @@ class PortfolioBroker:
         return Account(cash, dict(positions))
 
     def _wait(self):
-        """Every proof reads the account first and last. Make room for the whole proof and one write."""
-        while True:
-            try:
-                return self.trade.room(self._evidence + 1, True)
-            except Deferred:
-                self.trade.pause(.5)
+        """Reserve up to one window before refreshing the proof."""
+        self.trade.room(min(self.cfg.trade_calls, self._evidence + 1), True)
 
     def _ranges(self, since):
         start, end = since.astimezone(timezone.utc), self.now().astimezone(timezone.utc)
@@ -251,7 +268,7 @@ class PortfolioBroker:
     def _write(self, method, *args, **kwargs):
         # Calls also infers throttling from arbitrary error text. Only use its local budget here.
         try:
-            self.trade.room(1, True)
+            self.trade.room(1)
         except (Deferred, Throttled):
             return Answer("rejected")
         try:
