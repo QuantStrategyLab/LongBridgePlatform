@@ -3,13 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
+        description: keep updates the code of the deployed mode
         type: choice
-        required: true
-        options: [shadow, paper]
+        required: false
+        default: keep
+        options: [keep, shadow, paper]
       commit:
-        description: Full reviewed main commit
+        description: Full reviewed main commit, empty for the head of main
         type: string
-        required: true
+        required: false
 
 permissions: {}
 concurrency:
@@ -43,7 +45,7 @@ jobs:
       - name: Verify source, provision once and deploy both roles
         env:
           MODE: ${{ inputs.mode }}
-          SOURCE_COMMIT: ${{ inputs.commit }}
+          SOURCE_COMMIT: ${{ inputs.commit || github.sha }}
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
           GCP_ARTIFACT_REGISTRY_HOSTNAME: ${{ vars.GCP_ARTIFACT_REGISTRY_HOSTNAME }}

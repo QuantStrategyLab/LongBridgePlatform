@@ -143,9 +143,15 @@ def rollout(env, pair, jobs, settings, digest, seed):
             schedule(env, item, "resume", jobs[role])
 
 
+def release_mode(requested, old):
+    mode = old.get("mode") if requested == "keep" else requested
+    require(mode in ("paper", "shadow"), "mode")
+    return mode
+
+
 def deploy(env, blob):
-    mode, sha = env["MODE"], env["SOURCE_COMMIT"]
-    require(mode in ("paper", "shadow") and re.fullmatch("[0-9a-f]{40}", sha), "input")
+    sha = env["SOURCE_COMMIT"]
+    require(re.fullmatch("[0-9a-f]{40}", sha), "input")
     require(command("git", "cat-file", "-t", sha).strip() == b"commit", "commit")
     command("git", "merge-base", "--is-ancestor", sha, "HEAD")
     cfg = json.loads(env["INTRADAY_DEPLOY"])
@@ -160,6 +166,7 @@ def deploy(env, blob):
     base = f"{root}/control/{account}/"
     control, release = blob(base + "permit.json"), blob(base + "release.json")
     old, permit = read(release), read(control)
+    mode = release_mode(env["MODE"], old)
     revision = mode + "-" + sha
     prefix = f'projects/{env["GCP_PROJECT_ID"]}/locations/{env["CLOUD_RUN_REGION"]}/jobs/'
     jobs = {r: prefix + pair[r]["job"] for r in ROLES}

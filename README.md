@@ -76,6 +76,8 @@ flat receipts at close and five minutes later. The workflow provisions
 each mode once on an idle, verified flat simulator. Both roles share a
 digest and read the account permit at `<root>/control/<account-id>/permit.json`.
 A pause survives a deployment. Keep both schedules running for exits.
+For a later code update, dispatch without inputs: this keeps the deployed
+mode and uses the head of main. It fails before the first deployment.
 
 Set the protected `longbridge-paper` environment's `INTRADAY_IMAGE_NAME`
 and `INTRADAY_DEPLOY` secrets. This synthetic deployment uses USD cents
