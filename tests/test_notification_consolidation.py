@@ -540,10 +540,9 @@ def test_no_run_window_is_not_fabricated_and_proved_idle_has_no_message_intent(m
         unified.emit_archived(env, now=now, read=lambda args: [], store=MemoryStore())
 
 
-def test_workflow_keeps_schedule_target_matrix_and_canary_unchanged():
+def test_workflow_keeps_target_matrix_and_canary_unchanged():
     root = Path(__file__).parents[1]
     workflow = (root / ".github/workflows/execution-report-heartbeat.yml").read_text()
-    assert '- cron: "20 22 * * *"' in workflow
     assert "matrix: ${{ fromJSON(needs.resolve-matrix.outputs.matrix) }}" in workflow
     assert "LONGBRIDGE_UNIFIED_NOTIFICATION_ENABLED: ${{ vars.LONGBRIDGE_UNIFIED_NOTIFICATION_ENABLED || 'false' }}" in workflow
     assert "DIGEST_MATRIX_TARGET_ID: ${{ matrix.target.id }}" in workflow

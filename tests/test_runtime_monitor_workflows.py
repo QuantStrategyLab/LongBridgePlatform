@@ -5,11 +5,11 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_execution_report_heartbeat_has_market_neutral_daily_schedule() -> None:
+def test_execution_report_heartbeat_is_started_by_the_timer_only() -> None:
     workflow = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
 
-    assert 'cron: "20 22 * * *"' in workflow
-    assert 'cron: "20 22 * * 1-5"' not in workflow
+    assert "\n  schedule:" not in workflow
+    assert "\n      as_schedule:\n" in workflow
     assert "RUNTIME_HEARTBEAT_MARKET_AWARE:" in workflow
     assert "RUNTIME_HEARTBEAT_PUBLICATION_GRACE_MINUTES:" in workflow
     assert "RUNTIME_HEARTBEAT_SCHEDULER_LOCATION:" in workflow
@@ -21,8 +21,7 @@ def test_execution_report_heartbeat_has_market_neutral_daily_schedule() -> None:
 def test_heartbeat_dispatch_selects_one_manifest_target_and_schedule_uses_all() -> None:
     workflow = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
 
-    assert 'cron: "20 22 * * *"' in workflow
-    dispatch = workflow[workflow.index("  workflow_dispatch:"):workflow.index("  schedule:")]
+    dispatch = workflow[workflow.index("  workflow_dispatch:"):workflow.index("\npermissions:")]
     assert "target:" in dispatch
     assert "type: choice" in dispatch
     assert 'default: "all"' in dispatch
@@ -181,7 +180,6 @@ def test_account_snapshot_sync_uses_matrix_identity_and_preserves_heartbeat_fail
     heartbeat = workflow.index("- name: Check recent execution report")
     final_failure = workflow.index("- name: Fail after completing heartbeat checks")
 
-    assert 'cron: "20 22 * * *"' in workflow
     assert gcloud_setup < account_step < heartbeat < final_failure
     assert "continue-on-error: true" in workflow[account_step:heartbeat]
     assert "contains(fromJSON('[\"PAPER\",\"HK\",\"SG\"]'), matrix.target.label)" in workflow
@@ -240,7 +238,7 @@ def test_execution_report_heartbeat_supports_configurable_scheduled_matrix_mode(
     import tempfile
 
     heartbeat = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
-    assert "RUNTIME_TARGET_MATRIX_MODE: ${{ github.event_name == 'schedule' && (vars.RUNTIME_HEARTBEAT_SCHEDULE_MODE || 'all') || 'all' }}" in heartbeat
+    assert "RUNTIME_TARGET_MATRIX_MODE: ${{ inputs.as_schedule && (vars.RUNTIME_HEARTBEAT_SCHEDULE_MODE || 'all') || 'all' }}" in heartbeat
 
     for mode, expected_ids in (("all", ["paper", "hk", "sg"]), ("live", ["hk", "sg"])):
         with tempfile.NamedTemporaryFile(mode="w+") as gh_out:

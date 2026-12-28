@@ -350,9 +350,9 @@ def test_handoff_rejects_another_object_before_storage_access():
         )
 
 
-def test_workflow_handoff_only_enabled_on_existing_natural_schedule():
+def test_workflow_handoff_only_enabled_in_the_daily_round():
     workflow = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
-    assert "RUNTIME_DAILY_HANDOFF_ENABLED: ${{ github.event_name == 'schedule' && 'true' || 'false' }}" in workflow
+    assert "RUNTIME_DAILY_HANDOFF_ENABLED: ${{ inputs.as_schedule && 'true' || 'false' }}" in workflow
 
 
 def test_disabled_switch_performs_no_io(monkeypatch) -> None:
@@ -2464,8 +2464,7 @@ def test_cli_rejection_reports_only_fixed_category(monkeypatch, capsys, reason, 
 def test_scheduled_live_daily_uses_existing_heartbeat_without_new_schedule():
     workflow = (ROOT / ".github/workflows/execution-report-heartbeat.yml").read_text()
     step = workflow.split("      - name: Publish live daily runtime projection\n", 1)[1].split("      - name:", 1)[0]
-    assert "github.event_name == 'schedule'" in step
-    assert "github.run_attempt == 1" in step
+    assert "if: ${{ inputs.as_schedule && github.run_attempt == 1" in step
     assert "contains(fromJSON('[\"HK\",\"SG\"]'), matrix.target.label)" in step
     assert "steps.gcp_auth_primary.outcome == 'success'" in step
     assert "steps.gcp_auth_retry.outcome == 'success'" in step
@@ -2473,4 +2472,4 @@ def test_scheduled_live_daily_uses_existing_heartbeat_without_new_schedule():
     assert "secrets.EXECUTION_EVIDENCE_SYNC_TOKEN" in step
     assert "RUNTIME_DAILY_SYNC_URL: ${{ vars.RUNTIME_DAILY_SYNC_URL }}" in step
     assert "--one-shot-live" in step and "continue-on-error: true" in step
-    assert workflow.count('cron:') == 1
+    assert 'cron:' not in workflow
