@@ -3,13 +3,18 @@ name: Execution Report Heartbeat
 on:
   workflow_dispatch:
     inputs:
+      as_schedule:
+        description: "Run as the daily round; set by the timer that starts this workflow at 22:20 UTC."
+        required: false
+        type: boolean
+        default: false
       snapshot_only:
         description: "Only collect and sync the existing read-only account snapshot; skip heartbeat, notification and runtime projections."
         required: false
         type: boolean
         default: false
       target:
-        description: "Target account to check; scheduled runs always use all targets."
+        description: "Target account to check; the daily round always uses all targets."
         required: false
         type: choice
         default: "all"
@@ -56,8 +61,6 @@ on:
         required: false
         type: string
         default: ""
-  schedule:
-    - cron: "20 22 * * *"
 
 permissions:
   contents: read
@@ -82,7 +85,7 @@ jobs:
         id: render
         env:
           MATRIX_TARGET: ${{ inputs.target || 'all' }}
-          RUNTIME_TARGET_MATRIX_MODE: ${{ github.event_name == 'schedule' && (vars.RUNTIME_HEARTBEAT_SCHEDULE_MODE || 'all') || 'all' }}
+          RUNTIME_TARGET_MATRIX_MODE: ${{ inputs.as_schedule && (vars.RUNTIME_HEARTBEAT_SCHEDULE_MODE || 'all') || 'all' }}
           INSPECT_SG_PROBE_PERMISSIONS: ${{ inputs.inspect_sg_probe_permissions || 'false' }}
           INSPECT_SG_ACCOUNT_SNAPSHOT: ${{ inputs.inspect_sg_account_snapshot || 'false' }}
           INSPECT_PAPER_ACCOUNT_SNAPSHOT: ${{ inputs.inspect_paper_account_snapshot || 'false' }}
@@ -321,7 +324,7 @@ jobs:
           RUNTIME_DAILY_PROJECTION_ENABLED: ${{ vars.RUNTIME_DAILY_PROJECTION_ENABLED }}
           RUNTIME_DAILY_PROJECTION_GCS_PREFIX: ${{ secrets.RUNTIME_DAILY_PROJECTION_GCS_PREFIX }}
           RUNTIME_DAILY_PROJECTION_TARGET_ID: ${{ vars.RUNTIME_DAILY_PROJECTION_TARGET_ID }}
-          RUNTIME_DAILY_HANDOFF_ENABLED: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+          RUNTIME_DAILY_HANDOFF_ENABLED: ${{ inputs.as_schedule && 'true' || 'false' }}
           RUNTIME_DAILY_SYNC_ENABLED: ${{ vars.RUNTIME_DAILY_SYNC_ENABLED }}
           RUNTIME_DAILY_SYNC_URL: ${{ vars.RUNTIME_DAILY_SYNC_URL }}
           EXECUTION_EVIDENCE_SYNC_TOKEN: ${{ vars.RUNTIME_DAILY_SYNC_ENABLED == 'true' && secrets.EXECUTION_EVIDENCE_SYNC_TOKEN || '' }}
@@ -329,7 +332,7 @@ jobs:
         run: uv run --no-sync python -m scripts.publish_daily_runtime_projection --one-shot-paper
 
       - name: Publish live daily runtime projection
-        if: ${{ github.event_name == 'schedule' && github.run_attempt == 1 && !cancelled() && contains(fromJSON('["HK","SG"]'), matrix.target.label) && (steps.gcp_auth_primary.outcome == 'success' || steps.gcp_auth_retry.outcome == 'success') }}
+        if: ${{ inputs.as_schedule && github.run_attempt == 1 && !cancelled() && contains(fromJSON('["HK","SG"]'), matrix.target.label) && (steps.gcp_auth_primary.outcome == 'success' || steps.gcp_auth_retry.outcome == 'success') }}
         continue-on-error: true
         env:
           ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID: ${{ secrets.ACCOUNT_HISTORY_EXPECTED_SOURCE_BINDING_ID }}
