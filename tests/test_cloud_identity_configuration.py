@@ -23,16 +23,6 @@ def test_runtime_sources_do_not_embed_cloud_project_identities():
     assert not locations, "Cloud identity literals at " + ", ".join(locations)
 
 
-@pytest.mark.parametrize("project,writer", [
-    ("", ""), ("fake-project", ""), ("INVALID", "fake@fake-project.iam.gserviceaccount.com"),
-    ("fake-project", "fake-runtime@other-project.iam.gserviceaccount.com"),
-])
-def test_metadata_config_rejects_unknown_or_mismatched_identity(project, writer):
-    from scripts.inspect_hk_producer_metadata import MetadataResources
-    with pytest.raises(ValueError, match="^metadata_config_invalid$"):
-        MetadataResources(project, writer)
-
-
 def test_missing_request_project_fails_before_transport(monkeypatch):
     from scripts import paper_request_readback as readback
     calls = []

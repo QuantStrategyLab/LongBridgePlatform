@@ -13,8 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
 UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
-HES_SRC = ROOT.parent / "HkEquityStrategies" / "src"
-for candidate in (QPK_SRC, UES_SRC, HES_SRC):
+for candidate in (QPK_SRC, UES_SRC):
     if candidate.exists() and str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 SCRIPT_PATH = ROOT / "scripts" / "print_strategy_profile_status.py"
@@ -43,7 +42,6 @@ from longbridge_platform.runtime_config_support import (
     load_platform_runtime_settings,
 )
 from longbridge_platform.strategy_registry import (
-    HK_EQUITY_DOMAIN,
     LONGBRIDGE_PLATFORM,
     US_EQUITY_DOMAIN,
     get_eligible_profiles_for_platform,
@@ -65,16 +63,6 @@ BASE_LONGBRIDGE_PROFILES = frozenset(
     }
 )
 OPTIONAL_LONGBRIDGE_PROFILES = frozenset({"global_etf_confidence_vol_gate"})
-HK_DISABLED_PROFILES = frozenset(
-    {
-        "hk_global_etf_tactical_rotation",
-        "hk_low_vol_dividend_quality_snapshot",
-        "hk_dividend_gold_defensive_rotation",
-        "hk_blue_chip_leader_rotation",
-        "hk_index_mean_reversion",
-        "hk_etf_regime_rotation",
-    }
-)
 
 
 def expected_longbridge_enabled_profiles(actual_profiles) -> frozenset[str]:
@@ -234,14 +222,11 @@ class RuntimeConfigSupportTests(unittest.TestCase):
     def test_platform_supported_profiles_are_filtered_by_registry(self):
         profiles = get_supported_profiles_for_platform(LONGBRIDGE_PLATFORM)
         self.assertEqual(profiles, expected_longbridge_enabled_profiles(profiles))
-        for profile in HK_DISABLED_PROFILES:
-            self.assertNotIn(profile, profiles)
 
-    def test_platform_policy_accepts_future_hk_equity_domain(self):
+    def test_platform_policy_only_supports_us_equity(self):
         from longbridge_platform.strategy_registry import PLATFORM_SUPPORTED_DOMAINS
 
-        self.assertIn(HK_EQUITY_DOMAIN, PLATFORM_SUPPORTED_DOMAINS[LONGBRIDGE_PLATFORM])
-        self.assertIn(US_EQUITY_DOMAIN, PLATFORM_SUPPORTED_DOMAINS[LONGBRIDGE_PLATFORM])
+        self.assertEqual(PLATFORM_SUPPORTED_DOMAINS[LONGBRIDGE_PLATFORM], {US_EQUITY_DOMAIN})
 
     def test_platform_eligible_profiles_are_exposed_by_capability_matrix(self):
         profiles = get_eligible_profiles_for_platform(LONGBRIDGE_PLATFORM)
@@ -754,8 +739,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
             by_profile["russell_top50_leader_rotation"]["display_name"],
             "Russell Top50 Leader Rotation",
         )
-        for profile in HK_DISABLED_PROFILES:
-            self.assertNotIn(profile, by_profile)
 
     def test_loads_feature_snapshot_env_rejects_research_only_tech_profile(self):
         with patch.dict(
@@ -772,32 +755,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "Unsupported STRATEGY_PROFILE"):
                 load_platform_runtime_settings(project_id_resolver=lambda: "project-1")
-
-    def test_rejects_disabled_hk_profiles(self):
-        for profile in sorted(HK_DISABLED_PROFILES):
-            with self.subTest(profile=profile):
-                with patch.dict(
-                    os.environ,
-                    {
-                        "RUNTIME_TARGET_JSON": runtime_target_json(profile),
-                        "ACCOUNT_REGION": "HK",
-                        "LONGBRIDGE_FEATURE_SNAPSHOT_PATH": "gs://bucket/hk.csv",
-                        "LONGBRIDGE_FEATURE_SNAPSHOT_MANIFEST_PATH": "gs://bucket/hk.csv.manifest.json",
-                    },
-                    clear=True,
-                ):
-                    with self.assertRaisesRegex(ValueError, "Unsupported STRATEGY_PROFILE"):
-                        load_platform_runtime_settings(project_id_resolver=lambda: "project-1")
-
-    def test_rejects_retired_hk_profiles_without_snapshot_inputs(self):
-        for profile in ("hk_global_etf_tactical_rotation", "hk_low_vol_dividend_quality_snapshot"):
-            with self.subTest(profile=profile):
-                with patch.dict(os.environ, {
-                    "RUNTIME_TARGET_JSON": runtime_target_json(profile),
-                    "ACCOUNT_REGION": "HK",
-                }, clear=True):
-                    with self.assertRaisesRegex(ValueError, "Unsupported STRATEGY_PROFILE"):
-                        load_platform_runtime_settings(project_id_resolver=lambda: "project-1")
 
     def test_derives_feature_snapshot_paths_from_artifact_root(self):
         with TemporaryDirectory() as tmp_dir:
@@ -866,15 +823,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         self.assertEqual(by_profile["russell_top50_leader_rotation"]["input_mode"], "feature_snapshot")
         self.assertTrue(by_profile["russell_top50_leader_rotation"]["requires_snapshot_artifacts"])
         self.assertFalse(by_profile["russell_top50_leader_rotation"]["requires_strategy_config_path"])
-        for profile in (
-            "hk_index_mean_reversion",
-            "hk_etf_regime_rotation",
-            "hk_blue_chip_leader_rotation",
-            "hk_dividend_gold_defensive_rotation",
-        ):
-            self.assertNotIn(profile, by_profile)
-        for profile in HK_DISABLED_PROFILES:
-            self.assertNotIn(profile, by_profile)
 
     def test_print_strategy_profile_status_table_contains_expected_headers(self):
         result = subprocess.run(
@@ -892,17 +840,10 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         self.assertIn("requires_snapshot_artifacts", result.stdout)
         self.assertIn("soxl_soxx_trend_income", result.stdout)
         self.assertIn("global_etf_rotation", result.stdout)
-        self.assertNotIn("hk_global_etf_tactical_rotation", result.stdout)
-        self.assertNotIn("hk_dividend_gold_defensive_rotation", result.stdout)
         self.assertIn("Global ETF Rotation", result.stdout)
-        self.assertNotIn("HK Global ETF Tactical Rotation", result.stdout)
-        self.assertNotIn("HK Dividend-Gold Defensive Rotation", result.stdout)
         self.assertIn("Russell Top50 Leader Rotation", result.stdout)
         self.assertIn("罗素Top50领涨", result.stdout)
         self.assertNotIn("Tech/Communication Pullback Enhancement", result.stdout)
-        self.assertNotIn("hk_blue_chip_leader_rotation", result.stdout)
-        self.assertNotIn("hk_index_mean_reversion", result.stdout)
-        self.assertNotIn("hk_etf_regime_rotation", result.stdout)
 
     def test_print_strategy_switch_env_plan_for_global_etf_rotation(self):
         result = subprocess.run(
@@ -962,15 +903,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
         self.assertIn("LONGBRIDGE_SYMBOL_SUFFIX", plan["optional_env"])
         self.assertIn("LONGBRIDGE_TRADING_CURRENCY", plan["optional_env"])
         self.assertNotIn("LONGBRIDGE_FEATURE_SNAPSHOT_PATH", plan["remove_if_present"])
-
-    def test_print_strategy_switch_env_plan_rejects_retired_hk_global_etf_dry_run(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile",
-             "hk_global_etf_tactical_rotation", "--dry-run-only", "--json"],
-            check=False, capture_output=True, text=True,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
 
     def test_print_strategy_switch_env_plan_rejects_retired_russell_defensive(self):
         result = subprocess.run(
@@ -1039,35 +971,6 @@ class RuntimeConfigSupportTests(unittest.TestCase):
             plan["hints"]["feature_snapshot_filename"],
             "russell_top50_leader_rotation_feature_snapshot_latest.csv",
         )
-
-    def test_print_strategy_switch_env_plan_rejects_retired_hk_low_vol_dividend_quality_snapshot(self):
-        result = subprocess.run(
-            [sys.executable, str(SWITCH_PLAN_SCRIPT_PATH), "--profile",
-             "hk_low_vol_dividend_quality_snapshot", "--dry-run-only", "--json"],
-            check=False, capture_output=True, text=True,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
-
-    def test_print_strategy_switch_env_plan_rejects_hk_disabled_profiles(self):
-        for profile in sorted(HK_DISABLED_PROFILES):
-            with self.subTest(profile=profile):
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(SWITCH_PLAN_SCRIPT_PATH),
-                        "--profile",
-                        profile,
-                        "--account-region",
-                        "hk",
-                        "--json",
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Unsupported STRATEGY_PROFILE", result.stderr)
 
     def test_print_strategy_switch_env_plan_rejects_archived_dynamic_mega_leveraged_pullback_sg(self):
         result = subprocess.run(

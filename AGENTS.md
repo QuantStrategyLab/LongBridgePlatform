@@ -4,7 +4,7 @@ Rules for AI assistants and maintainers in `LongBridgePlatform`. Reusable PR gov
 
 ## What this repository is
 
-LongBridge execution runtime for US and HK equities: broker connectivity,
+LongBridge execution runtime for US equities: broker connectivity,
 regional dry-run and live controls, reconciliation and notifications. It is an
 execution layer; strategy research stays in the strategy repositories.
 

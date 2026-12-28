@@ -20,7 +20,6 @@ def test_qsl_metadata_has_runtime_platform_fields() -> None:
     requires = qsl["requires"]
     assert "quant_platform_kit" in requires
     assert "us_equity_strategies" in requires
-    assert "hk_equity_strategies" in requires
 
     dependency = next(
         value for value in project["project"]["dependencies"] if value.startswith("quant-platform-kit @ ")

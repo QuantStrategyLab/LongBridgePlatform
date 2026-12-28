@@ -1,6 +1,6 @@
 """One bounded PAPER IAM delta. Remote data and diagnostics never leave memory.
 
-Only fixed status messages are emitted, as in stop_hk_runtime.py. There is no
+Only fixed status messages are emitted. There is no
 arbitrary command, project, permission or member argument and no write retry.
 """
 import copy

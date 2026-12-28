@@ -185,8 +185,6 @@ def test_selection_precedes_secret_access_without_identity_disclosure():
 
 
 @pytest.mark.parametrize("target,deploy,sync,identity,provider,expected_enabled,expected_code", [
-    pytest.param("hk-verify", "true", "true", "", "", False, 0, id="hk-only-missing"),
-    pytest.param("hk-verify", "true", "true", "malformed", "malformed", False, 0, id="excluded-malformed"),
     pytest.param("configured", "false", "false", "", "", False, 0, id="disabled-missing"),
     pytest.param("paper-command-verify", "false", "false", "malformed", "malformed", False, 0, id="disabled-malformed"),
     pytest.param("paper-command-verify", "true", "true", "", PROVIDER, True, 1, id="paper-missing-account"),

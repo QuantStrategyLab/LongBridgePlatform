@@ -151,8 +151,6 @@ class NotificationTests(unittest.TestCase):
         en_name = build_strategy_display_name(build_translator("en"))
         self.assertEqual(zh_name("global_etf_confidence_vol_gate"), "全球ETF轮动")
         self.assertEqual(en_name("global_etf_confidence_vol_gate"), "Global ETF Rotation")
-        self.assertEqual(zh_name("hk_global_etf_tactical_rotation"), "港股ETF战术轮动")
-        self.assertEqual(en_name("hk_global_etf_tactical_rotation"), "HK ETF Tactical Rotation")
 
         for profile in SUPPORTED_STRATEGY_PROFILES:
             self.assertNotEqual(zh_name(profile), profile)

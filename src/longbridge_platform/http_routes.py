@@ -336,9 +336,6 @@ def run_strategy(*, force_run: bool=False, validation_only: bool=False, validati
             except Exception:
                 print('notification_event_attachment_unconfirmed', flush=True)
                 main.unified_notifications.record_failure('notification_event_attachment_unconfirmed', report=report)
-        notification_delivery_log = main._build_notification_delivery_log_for_report(platform='longbridge', strategy_profile=main.STRATEGY_PROFILE, run_id=str(report.get('run_id') or ''), dry_run=bool(report.get('dry_run')), orders_previewed_count=int(execution_summary.get('orders_previewed_count') or 0), delivery_events=notification_delivery_events)
-        if notification_delivery_log:
-            execution_summary['notification_delivery_log'] = notification_delivery_log
         if main.unified_notifications.enabled():
             notification_delivery_events.extend(({'sink': 'notification_store', 'delivery_status': 'failed', 'transport_acknowledged': False, 'error_type': code} for code in report.get('notification_unified_errors', ())))
         notification_delivery_summary = main._build_notification_delivery_summary(notification_delivery_events)
