@@ -85,7 +85,7 @@ Set these secrets in the protected `longbridge-paper` environment:
 | --- | --- |
 | `INTRADAY_DEPLOY` | The JSON below |
 | `INTRADAY_ACCOUNT` | Path-safe label of the simulator, letters, digits, `.`, `_` and `-` only. It equals `account` in the JSON and in the control repository |
-| `INTRADAY_IMAGE_NAME` | Image name below `longbridgeplatform/` |
+| `INTRADAY_IMAGE_REPOSITORY`, `INTRADAY_IMAGE_NAME` | Dedicated image repository, and the image name below `longbridgeplatform/` |
 | `INTRADAY_DEPLOY_PROVIDER`, `INTRADAY_DEPLOYER` | Identity provider and deployer used by this workflow only |
 
 The label only names storage folders and must stay the same. The credential
