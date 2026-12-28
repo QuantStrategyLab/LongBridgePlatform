@@ -66,6 +66,51 @@ closed category (`snapshot_data_invalid`, `broker_token_expired`,
 `broker_auth_rejected`, `broker_upstream_timeout`, `collection_error`), and the
 exception type name.
 
+## Intraday PAPER jobs
+
+Dispatch **Deploy intraday PAPER jobs** on protected main with a reviewed
+full commit and `mode=shadow`. Run outside 09:15–16:15 New York time. Repeat
+with `mode=paper` after both roles were ready by 09:25 on the same full
+trading day with fresh broker reads, no unresolved review or attempt and
+flat receipts at close and five minutes later. The workflow provisions
+each mode once on an idle, verified flat simulator. Both roles share a
+digest and read the account permit at `<root>/control/<account-id>/permit.json`.
+A pause survives a deployment. Keep both schedules running for exits.
+
+Set the protected `longbridge-paper` environment's `INTRADAY_IMAGE_NAME`
+and `INTRADAY_DEPLOY` secrets. This synthetic deployment uses USD cents
+and seconds. Replace the credential reference with the existing PAPER
+mapping and bind the same physical simulator in the environment. Supply
+the numeric Secret Manager project as `GCP_PROJECT_NUMBER`.
+
+```json
+{
+  "zone": "America/New_York",
+  "settings": {
+    "root": "gs://<bucket>/demo", "account": "<account-id>", "credential": "<paper-token-reference>",
+    "cap": 2000, "daily_limit": 40, "reserve": 100, "round_trip": 2, "last_trade": 60, "window": 60
+  },
+  "primary": {
+    "job": "demo-primary", "scheduler": "demo-open", "cron": "20 9 * * 1-5",
+    "runtime": "<primary-identity>", "invoker": "<primary-invoker>"
+  },
+  "exit": {
+    "job": "demo-exit", "scheduler": "demo-backup", "cron": "22 9 * * 1-5",
+    "runtime": "<exit-identity>", "invoker": "<exit-invoker>"
+  }
+}
+```
+
+The image runs `python -m scripts.start_intraday` with `provision`, `primary`
+or `exit_only`. Each job receives `INTRADAY_SCOPE=PAPER`, the numeric
+`GCP_PROJECT_ID`, `LONGBRIDGE_PHYSICAL_ACCOUNT_ID` and `INTRADAY_SETTINGS`
+including the mode, revision and permit URI. Without a URI the launcher
+uses the mode-local permit. Give each identity read access to the PAPER
+secrets, permit and both status objects, create-only journal writes with
+read and list, and replacement rights only on its status. Monitor progress
+(`at`) separately from complete reads (`broker_at`). Shadow sends no
+orders or cancellations. Missing permission blocks entries.
+
 ## Runtime notification policy
 
 Runtime-composed cycles keep healthy no-order success and successful dry-run
