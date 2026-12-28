@@ -158,7 +158,7 @@ def test_v7_loaded_runtime_uses_real_entrypoint_risk_gate_and_mapper(monkeypatch
 
     sys.path.insert(0, str(ROOT / "tests"))
     from test_v7_paper_application import _protected_env, _record
-    from test_v7_paper_preview import _available_inputs
+    from v7_paper_inputs import _available_inputs
     from longbridge_platform.application.v7_paper_application import build_v7_runtime_binding
     from longbridge_platform.decision_mapper import map_strategy_decision_to_plan
     from quant_platform_kit.common.runtime_inputs import build_strategy_evaluation_inputs

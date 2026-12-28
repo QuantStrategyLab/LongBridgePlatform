@@ -2,8 +2,6 @@
 from pathlib import Path
 import re
 
-import pytest
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,12 +19,3 @@ def test_runtime_sources_do_not_embed_cloud_project_identities():
                 if any(pattern.search(line) for pattern in patterns):
                     locations.append(f"{path.relative_to(ROOT)}:{number}")
     assert not locations, "Cloud identity literals at " + ", ".join(locations)
-
-
-def test_missing_request_project_fails_before_transport(monkeypatch):
-    from scripts import paper_request_readback as readback
-    calls = []
-    monkeypatch.setattr(readback, "PROJECT", "")
-    with pytest.raises(ValueError, match="^config_invalid$"):
-        readback.inspect("2026-11-02T01:00:00Z", "2026-11-02T01:01:00Z", run=lambda *a, **k: calls.append(True))
-    assert calls == []

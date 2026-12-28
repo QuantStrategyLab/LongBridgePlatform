@@ -10,7 +10,6 @@ max-complexity = 15
 [lint.per-file-ignores]
 "tests/**/*.py" = ["E402", "E401", "B", "C901"]
 "scripts/**/*.py" = ["B", "C901"]
-"research/**/*.py" = ["B", "C901"]
 "release-overlays/**/*.py" = ["B", "C901"]
 "src/longbridge_platform/application/broker_reconciliation.py" = ["C901"]
 "src/longbridge_platform/application/execution_service.py" = ["C901"]

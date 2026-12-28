@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 
 import pytest
@@ -182,27 +181,6 @@ def test_manifest_accepts_live_paper_and_shadow_modes():
     ]
     manifest = validate_runtime_target_manifest(payload)
     assert [target.mode for target in manifest.targets] == ["live", "paper", "shadow"]
-
-
-def test_validate_script_accepts_checked_in_manifest(tmp_path, monkeypatch, capsys):
-    import importlib.util
-
-    script_path = REPO_ROOT / "scripts" / "validate_runtime_target_manifest.py"
-    spec = importlib.util.spec_from_file_location("validate_runtime_target_manifest", script_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    assert module.main([]) == 0
-    out = capsys.readouterr().out
-    assert "targets=3" in out
-    assert module.main(["--json"]) == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["target_count"] == 3
-
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"schema_version": 1, "platform_id": "longbridge", "targets": []}), encoding="utf-8")
-    assert module.main(["--path", str(bad)]) == 1
 
 
 def test_observation_environment_validation_and_collision_guards():

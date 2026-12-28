@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -26,7 +24,6 @@ from longbridge_platform.application.broker_reconciliation import (  # noqa: E40
 from longbridge_platform.application.runtime_composer import (  # noqa: E402
     LongBridgeRuntimeComposer,
 )
-from scripts import publish_archived_account_history as archive  # noqa: E402
 from scripts import record_daily_account_snapshot as recorder  # noqa: E402
 
 
@@ -67,17 +64,6 @@ READER_CONFIG = recorder._Config(
     scheduler_job="example-paper-reader-probe-scheduler",
     scheduler_resource="projects/example-project/locations/asia-east2/jobs/example-paper-reader-probe-scheduler",
 )
-ARCHIVE_NOW = datetime(2026, 10, 26, tzinfo=UTC)
-ARCHIVE_ENV = {
-    "ACCOUNT_HISTORY_TARGET_ID": "paper",
-    "ACCOUNT_HISTORY_EXPECTED_SCOPE": "PAPER",
-    "ARCHIVE_SOURCE_SHA256": hashlib.sha256(BINDING.encode()).hexdigest(),
-    "ARCHIVE_FROM": "2026-09-01",
-    "ARCHIVE_TO": "2026-09-30",
-    "ACCOUNT_HISTORY_GCS_PREFIX": "gs://example-bucket/account_snapshots",
-    "ACCOUNT_FACTS_SYNC_URL": "https://example.invalid/api/account-facts/sync",
-    "ACCOUNT_FACTS_SYNC_TOKEN": "synthetic-test-token",
-}
 
 
 def test_valid_source_kinds_has_one_legacy_and_one_stable_entry():
@@ -319,53 +305,6 @@ def test_history_listing_rejects_unknown_and_unhashable_kinds(kind, monkeypatch)
     assert result["observations"][0]["reason"] == "source_binding_mismatch"
 
 
-def _archive_blob(payload):
-    raw = json.dumps(payload, separators=(",", ":")).encode()
-    finished = datetime.fromisoformat(payload["observed_finished_at"]).astimezone(UTC)
-    blob = SimpleNamespace(
-        name=(
-            f"account_snapshots/{payload['target_id']}/{BINDING}/"
-            f"{payload['observation_date']}/{finished.strftime('%H%M%S%fZ.json')}"
-        ),
-        generation="7",
-        size=len(raw),
-    )
-    return blob, raw
-
-
-@pytest.mark.parametrize("kind", VALID_KINDS)
-def test_archive_publish_validation_accepts_both_kinds(kind):
-    cfg = archive.configuration(ARCHIVE_ENV, ARCHIVE_NOW)
-    payload = _history_payload(
-        kind, started=T0 + timedelta(seconds=1), finished=T0 + timedelta(seconds=2),
-    )
-    blob, raw = _archive_blob(payload)
-    assert archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW) == payload
-
-
-@pytest.mark.parametrize("kind", INVALID_KINDS)
-def test_archive_publish_validation_rejects_unknown_and_unhashable_kinds(kind):
-    cfg = archive.configuration(ARCHIVE_ENV, ARCHIVE_NOW)
-    payload = _history_payload(
-        kind, started=T0 + timedelta(seconds=1), finished=T0 + timedelta(seconds=2),
-    )
-    blob, raw = _archive_blob(payload)
-    with pytest.raises(archive.ArchiveError, match="archive_object_invalid"):
-        archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW)
-
-
-def test_archive_publish_validation_rejects_non_mapping_source_binding():
-    cfg = archive.configuration(ARCHIVE_ENV, ARCHIVE_NOW)
-    payload = _history_payload(
-        history.SOURCE_KIND, started=T0 + timedelta(seconds=1), finished=T0 + timedelta(seconds=2),
-    )
-    for bad_binding in (["list"], "string", 123, None):
-        bad_payload = dict(payload, source_binding=bad_binding)
-        blob, raw = _archive_blob(bad_payload)
-        with pytest.raises(archive.ArchiveError, match="archive_object_invalid"):
-            archive.validate_bytes(raw, blob, "2026-09-28", cfg, ARCHIVE_NOW)
-
-
 def test_history_readers_still_reject_mismatched_binding_id_across_kinds(monkeypatch):
     """Readers accept both valid kinds ONLY for the explicitly pinned binding ID.
 
@@ -390,26 +329,6 @@ def test_history_readers_still_reject_mismatched_binding_id_across_kinds(monkeyp
     inspection = _inspect([wrong_blob], monkeypatch)
     assert inspection["source_binding_matches"] is False
     assert inspection["observations"][0]["reason"] == "source_binding_mismatch"
-
-
-def test_archive_publish_script_starts_standalone_without_optional_packages():
-    import subprocess
-    import sys
-
-    # -I (isolated) + -S (no site-packages) ensures zero venv/third-party packages
-    # are importable, proving standalone startup relies only on stdlib + repo src/.
-    proc = subprocess.run(
-        [sys.executable, "-ISB", "scripts/publish_archived_account_history.py"],
-        cwd=ROOT,
-        env={},
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 1
-    assert json.loads(proc.stdout.strip()) == {
-        "status": "stopped",
-        "reason": "archive_config_invalid",
-    }
 
 
 # --- Stable producer binding and redacted 503 classification -----------------

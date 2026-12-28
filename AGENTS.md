@@ -10,12 +10,12 @@ execution layer; strategy research stays in the strategy repositories.
 
 ## Stack
 
-Python 3.11, uv with `uv.lock`, pytest with coverage, ruff, Docker and Cloud
-Run. Consumes QuantPlatformKit and UsEquityStrategies at pinned revisions.
+Python 3.11+ (3.12 in CI), uv with `uv.lock`, pytest with coverage, ruff, Docker and Cloud
+Run. Pins QuantPlatformKit, UsEquityStrategies and UsEquitySnapshotPipelines.
 
 ## Layout
 
-- `src/longbridge_platform/` — installable runtime package (`application/`, `entrypoints/`, `notifications/`, `strategy/`, `main.py`, and strategy/runtime policy modules).
+- `src/longbridge_platform/` — installable runtime package (`application/`, `entrypoints/`, `notifications/`, `main.py`, and strategy/runtime policy modules).
 - `scripts/`, `config/` — operator and deployment tooling.
 - `docs/` — runtime, token-refresh, isolation and notification contracts.
 - `tests/` — offline regression and workflow contract tests.
