@@ -20,6 +20,7 @@ dependencies = [
     "longport==3.0.23",
     "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@65b249cbf7cfafc170af350a61e9bcd49049fc9c",
     "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@1d087fa424972d5d5ab02c4650ce9f039cb6711f",
+    "us-equity-snapshot-pipelines @ git+https://github.com/QuantStrategyLab/UsEquitySnapshotPipelines.git@c93be2a9c56392e56bf30e83edf06bbfaf2a3a1d",
 ]
 
 [project.optional-dependencies]
@@ -57,5 +58,6 @@ testpaths = ["tests"]
 
 [tool.uv]
 override-dependencies = [
+  "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@1d087fa424972d5d5ab02c4650ce9f039cb6711f",
   "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@65b249cbf7cfafc170af350a61e9bcd49049fc9c",
 ]

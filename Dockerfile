@@ -23,7 +23,8 @@ RUN apt-get update \
 COPY . .
 RUN python -m pip install --upgrade pip uv \
     && uv sync --frozen --no-dev \
-    && uv run --no-sync python -m scripts.check_ues_revision
+    && uv run --no-sync python -m scripts.check_ues_revision \
+    && uv run --no-sync python -c "from us_equity_snapshot_pipelines.research.intraday_orders import DayJournal"
 
 # Keep the application timeout below Cloud Run/Scheduler's 600-second ceiling so
 # Gunicorn can return a controlled failure instead of being killed at the edge.
