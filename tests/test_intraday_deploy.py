@@ -149,6 +149,24 @@ def test_dispatch_and_idempotent_pair(cloud):
     assert all("b" * 40 in job[-1] for job in cloud.jobs.values())
 
 
+def test_keep_updates_only_the_deployed_mode(cloud):
+    workflow = Path(".github/workflows/deploy-intraday-paper.yml").read_text()
+    assert "default: keep" in workflow and "${{ inputs.commit || github.sha }}" in workflow
+    with pytest.raises(ValueError, match="mode"):
+        cloud.deploy("keep")
+    assert not cloud.objects and not cloud.jobs
+    release = PERMIT.replace("permit", "release")
+    cloud.deploy()
+    cloud.deploy("keep", "b")
+    assert cloud.objects[release][1]["revision"] == "shadow-" + "b" * 40
+    cloud.deploy()
+    cloud.proof()
+    cloud.deploy("paper")
+    cloud.deploy("keep", "b")
+    assert cloud.objects[release][1]["revision"] == "paper-" + "b" * 40
+    assert cloud.objects[PERMIT][1]["revision"] == "paper-" + "b" * 40
+
+
 @pytest.mark.parametrize("hour,minute", [(9, 15), (12, 0), (16, 14)])
 def test_no_change_during_session(cloud, monkeypatch, hour, minute):
     monkeypatch.setattr(Clock, "current", NOW.replace(hour=hour, minute=minute))
