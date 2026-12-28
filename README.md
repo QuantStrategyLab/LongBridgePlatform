@@ -79,11 +79,19 @@ A pause survives a deployment. Keep both schedules running for exits.
 For a later code update, dispatch without inputs: this keeps the deployed
 mode and uses the head of main. It fails before the first deployment.
 
-Set the protected `longbridge-paper` environment's `INTRADAY_IMAGE_NAME`
-and `INTRADAY_DEPLOY` secrets. This synthetic deployment uses USD cents
-and seconds. Replace the credential reference with the existing PAPER
-mapping and bind the same physical simulator in the environment. Supply
-the numeric Secret Manager project as `GCP_PROJECT_NUMBER`.
+Set these secrets in the protected `longbridge-paper` environment:
+
+| Secret | Content |
+| --- | --- |
+| `INTRADAY_DEPLOY` | The JSON below |
+| `INTRADAY_ACCOUNT` | Path-safe label of the simulator, letters, digits, `.`, `_` and `-` only. It equals `account` in the JSON and in the control repository |
+| `INTRADAY_IMAGE_NAME` | Image name below `longbridgeplatform/` |
+| `INTRADAY_DEPLOY_PROVIDER`, `INTRADAY_DEPLOYER` | Identity provider and deployer used by this workflow only |
+
+The label only names storage folders and must stay the same. The credential
+reference selects the real simulator. This synthetic deployment uses USD
+cents and seconds. Supply the numeric Secret Manager project as
+`GCP_PROJECT_NUMBER`.
 
 ```json
 {
@@ -112,6 +120,20 @@ secrets, permit and both status objects, create-only journal writes with
 read and list, and replacement rights only on its status. Monitor progress
 (`at`) separately from complete reads (`broker_at`). Shadow sends no
 orders or cancellations. Missing permission blocks entries.
+
+The deployer needs only these rights:
+
+| Resource | Rights |
+| --- | --- |
+| Both jobs | Get, create, update, run with overrides, read and set the access policy, list and read executions and operations |
+| Both timers | List, get, create, update, pause, enable |
+| Image repository | Read and write |
+| Four job and timer identities | Act as |
+| `control/<account-id>/permit.json` and `release.json` | Read, create, replace |
+| `shadow/`, `watch/` and the first journal entries | Read |
+
+Every identity that reads storage also needs to list object names in the
+bucket. Without it a missing object looks like a refused read.
 
 ## Runtime notification policy
 
