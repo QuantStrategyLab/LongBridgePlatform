@@ -10,8 +10,9 @@ from time import monotonic
 from types import SimpleNamespace
 
 from longport import openapi as sdk
+from quant_platform_kit.portfolio_book.evidence import cash_exact, load, movements_repeat
 from quant_platform_kit.portfolio_book.journal import State
-from quant_platform_kit.portfolio_book.reconciliation import FINAL, _check_orders, _read, balances
+from quant_platform_kit.portfolio_book.reconciliation import _read
 
 from longbridge_platform.application.portfolio_broker import PortfolioBroker, Settings
 from scripts.refresh_longport_access_token import APP_KEY_SECRETS, APP_SECRET_SECRETS, TARGET_SECRETS, _access_secret_latest
@@ -45,26 +46,17 @@ def probe(trade, quotes, settings, funds, opening, remark, out):
     since = broker.now().astimezone(broker.zone).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=10)
     state = State(since, {k: Decimal(v) for k, v in opening.items()}, {})
     first, second = _read(state, broker), _read(state, broker)
-    wider = broker.movements(since - timedelta(days=1))
     out.update(reads_equal=first is not None and first == second, names=sorted(names),
                all_quotes=bool(funds) and set(broker.quotes(funds)) == set(funds))
     if not first:
         return
     account, orders, fills, movements = first
-    records, executions, state.movements = ({r.id: r for r in h.rows} for h in (orders, fills, movements))
-    _check_orders(state, records, executions, broker.capabilities)
-    state.orders, state.fills = records, executions
+    final, charged = load(state, broker, orders, fills, movements)
     tags = [r.tag for r in orders.rows if r.tag]
-    final = {r.id for r in orders.rows if r.status in FINAL and r.filled}
-    charged = {f.order_id for f in fills.rows if f.fee is not None}
     out.update(states=Counter(r.status for r in orders.rows), remarks=len(tags), remark_echoed=bool(remark and remark in tags),
                final_executed=len(final), charges_present=bool(final) and final <= charged,
-               movements=len(movements.rows), movement_ids_equal=wider.complete and
-               state.movements == {r.id: r for r in wider.rows if r.at >= since}, opening_present=bool(opening))
-    expected, _ = balances(state)
-    out["cash_exact"] = bool(opening and out["reads_equal"] and all(f.fee is not None for f in fills.rows)
-                             and {k: v for k, v in expected.items() if v} ==
-                             {k: v.total for k, v in account.cash.items() if v.total})
+               movements=len(movements.rows), movement_ids_equal=movements_repeat(state, broker), opening_present=bool(opening))
+    out["cash_exact"] = out["reads_equal"] and cash_exact(state, account)
 
 
 def main():
