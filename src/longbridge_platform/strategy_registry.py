@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from us_equity_strategies import (
+from quant_strategies import (
     get_platform_runtime_adapter,
     get_runtime_enabled_profiles,
     get_strategy_catalog,
 )
-from us_equity_strategies.runtime_adapters import (
+from quant_strategies.runtime_adapters import (
     describe_platform_runtime_requirements as describe_platform_runtime_requirements,
 )
-from us_equity_strategies.v7_soxl_profile import (
+from quant_strategies.v7_soxl_profile import (
     SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE as V7_LONGTERM_COMPOUNDING_PROFILE,
 )
 

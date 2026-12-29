@@ -15,9 +15,9 @@ if str(ROOT) not in sys.path:
 PLATFORM_KIT_SRC = ROOT.parent / "QuantPlatformKit" / "src"
 if (PLATFORM_KIT_SRC / "quant_platform_kit" / "common" / "quantity.py").exists() and str(PLATFORM_KIT_SRC) not in sys.path:
     sys.path.insert(0, str(PLATFORM_KIT_SRC))
-US_EQUITY_STRATEGIES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
-if (US_EQUITY_STRATEGIES_SRC / "us_equity_strategies").exists() and str(US_EQUITY_STRATEGIES_SRC) not in sys.path:
-    sys.path.insert(0, str(US_EQUITY_STRATEGIES_SRC))
+QUANT_STRATEGIES_SRC = ROOT.parent / "QuantStrategies" / "src"
+if (QUANT_STRATEGIES_SRC / "quant_strategies").exists() and str(QUANT_STRATEGIES_SRC) not in sys.path:
+    sys.path.insert(0, str(QUANT_STRATEGIES_SRC))
 
 import types
 

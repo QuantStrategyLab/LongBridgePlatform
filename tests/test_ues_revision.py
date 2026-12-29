@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN = "1d087fa424972d5d5ab02c4650ce9f039cb6711f"
+PIN = "67ff52e6886a3a08260499212c1c2b38aab3e6e8"
 OTHER = "a" * 40
 
 

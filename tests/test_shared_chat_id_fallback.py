@@ -166,13 +166,13 @@ def install_stub_modules():
     ):
         setattr(openapi_module, name, type(name, (), {}))
 
-    us_equity_strategies_module = types.ModuleType("us_equity_strategies")
-    us_equity_strategies_module.__path__ = []
-    cash_only_equity_module = types.ModuleType("us_equity_strategies.cash_only_equity")
+    quant_strategies_module = types.ModuleType("quant_strategies")
+    quant_strategies_module.__path__ = []
+    cash_only_equity_module = types.ModuleType("quant_strategies.cash_only_equity")
     cash_only_equity_module.normalize_account_state_from_snapshot = (
         lambda snapshot, **_kwargs: snapshot
     )
-    catalog_module = types.ModuleType("us_equity_strategies.catalog")
+    catalog_module = types.ModuleType("quant_strategies.catalog")
     catalog_module.resolve_canonical_profile = lambda profile: profile
 
     strategy_registry_module = types.ModuleType("longbridge_platform.strategy_registry")
@@ -208,9 +208,9 @@ def install_stub_modules():
         "longbridge_platform.strategy_runtime": strategy_runtime_module,
         "longport": longport_module,
         "longport.openapi": openapi_module,
-        "us_equity_strategies": us_equity_strategies_module,
-        "us_equity_strategies.cash_only_equity": cash_only_equity_module,
-        "us_equity_strategies.catalog": catalog_module,
+        "quant_strategies": quant_strategies_module,
+        "quant_strategies.cash_only_equity": cash_only_equity_module,
+        "quant_strategies.catalog": catalog_module,
         "longbridge_platform.strategy_registry": strategy_registry_module,
     }
     original = {name: sys.modules.get(name) for name in modules}

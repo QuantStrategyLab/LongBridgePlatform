@@ -120,16 +120,16 @@ def _main_env(*, snapshot_setting: str = "") -> dict[str, str]:
 def _declaration(name: str, pin: str) -> str:
     if name == "uv.lock":
         return (
-            '[[package]]\nname = "us-equity-strategies"\n'
-            f'source = {{ git = "https://github.com/QuantStrategyLab/UsEquityStrategies.git?rev={pin}#{pin}" }}\n'
+            '[[package]]\nname = "quant-strategies"\n'
+            f'source = {{ git = "https://github.com/QuantStrategyLab/QuantStrategies.git?rev={pin}#{pin}" }}\n'
         )
     if name == "pyproject.toml":
         return (
             "[project]\ndependencies = ["
-            f'"us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@{pin}"'
+            f'"quant-strategies @ git+https://github.com/QuantStrategyLab/QuantStrategies.git@{pin}"'
             "]\n"
         )
-    return f'[qsl.requires]\nus_equity_strategies = "{pin}"\n'
+    return f'[qsl.requires]\nquant_strategies = "{pin}"\n'
 
 
 def _paper_target() -> dict:

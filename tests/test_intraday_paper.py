@@ -10,8 +10,8 @@ from types import SimpleNamespace as Row
 
 import pytest
 from longport import openapi as sdk
-from us_equity_snapshot_pipelines.research.intraday_engine import Market
-from us_equity_snapshot_pipelines.research.intraday_noise_area import session
+from quant_research.research.intraday_engine import Market
+from quant_research.research.intraday_noise_area import session
 
 from longbridge_platform.entrypoints.intraday import Binding, Job, NY, Settings, stamp, tag
 

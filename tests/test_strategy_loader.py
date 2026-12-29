@@ -142,7 +142,7 @@ class StrategyLoaderTests(unittest.TestCase):
 
     def test_v7_profile_remains_rejected_by_default_runtime_loader(self):
         from longbridge_platform.strategy_loader import load_strategy_entrypoint_for_profile
-        from us_equity_strategies.v7_soxl_profile import SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE
+        from quant_strategies.v7_soxl_profile import SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE
 
         with self.assertRaises(ValueError):
             load_strategy_entrypoint_for_profile(SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE)

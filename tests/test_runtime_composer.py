@@ -350,7 +350,7 @@ def test_live_target_validation_override_suppresses_live_commands_for_probe_and_
 def test_live_target_without_override_keeps_durable_execution_conditions(monkeypatch):
     source_metadata = {
         "quant_platform_kit.egg-info",
-        "us_equity_strategies.egg-info",
+        "quant_strategies.egg-info",
     }
     monkeypatch.setattr(
         sys,

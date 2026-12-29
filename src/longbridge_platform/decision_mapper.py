@@ -155,7 +155,7 @@ def _build_portfolio_inputs(
     if account_state is not None:
         return build_value_target_portfolio_inputs_from_account_state(account_state)
     if snapshot is not None:
-        from us_equity_strategies.cash_only_equity import (
+        from quant_strategies.cash_only_equity import (
             build_portfolio_inputs_from_snapshot,
         )
         return build_portfolio_inputs_from_snapshot(
@@ -566,7 +566,7 @@ def _normalize_to_value_target_decision(
         return decision, None
 
     if target_mode == "weight":
-        from us_equity_strategies.cash_only_equity import (
+        from quant_strategies.cash_only_equity import (
             resolve_weight_translation_equity,
         )
         total_equity, block_execution, deleverage_mode = resolve_weight_translation_equity(

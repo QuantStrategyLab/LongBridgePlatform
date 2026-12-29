@@ -19,8 +19,8 @@ AI review is advisory. Cloud Scheduler runs trading schedules. People
 follow the portfolio in the web console and on Telegram.
 
 QuantRuntimeSettings provides settings and the console. QuantPlatformKit
-supplies shared controls, UsEquityStrategies supplies strategy logic and
-UsEquitySnapshotPipelines supplies research and shadow records. Each broker
+supplies shared controls, QuantStrategies supplies strategy logic and
+QuantResearch supplies research and shadow records. Each broker
 has its own adapter. The [intraday jobs](docs/intraday-jobs.md) support shadow
 and paper. The [portfolio job](docs/portfolio-job.md) runs in shadow.
 

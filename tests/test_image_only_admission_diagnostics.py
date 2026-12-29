@@ -349,11 +349,11 @@ class ImageOnlyAdmissionDiagnosticsTest(unittest.TestCase):
             commit, name = command[2].split(":", 1)
             pin = "e" * 40 if commit == SHA else "f" * 40
             if name == "uv.lock":
-                return '[[package]]\nname="us-equity-strategies"\nsource={git="https://example.invalid/ues?rev=' + pin + '#' + pin + '"}\n'
+                return '[[package]]\nname="quant-strategies"\nsource={git="https://example.invalid/ues?rev=' + pin + '#' + pin + '"}\n'
             if name == "pyproject.toml":
-                return '[project]\ndependencies=["us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@' + pin + '"]\n'
+                return '[project]\ndependencies=["quant-strategies @ git+https://github.com/QuantStrategyLab/QuantStrategies.git@' + pin + '"]\n'
             self.assertEqual(name, "qsl.toml")
-            return '[qsl.requires]\nus_equity_strategies="' + pin + '"\n'
+            return '[qsl.requires]\nquant_strategies="' + pin + '"\n'
         with patch.object(admission, "resolve_strategy_definition", return_value=SimpleNamespace(profile=profile)):
             with self.assertRaises(admission.AdmissionError) as caught:
                 admission.prepare_image_only_staging(service="paper-service", project="synthetic-project",

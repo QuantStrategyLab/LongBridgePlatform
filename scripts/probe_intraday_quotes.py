@@ -302,7 +302,7 @@ def main():
     parser.add_argument("--until", required=True)
     parser.add_argument("--checkout", type=Path, required=True)
     args = parser.parse_args()
-    sys.path.insert(0, str(args.checkout / "src/us_equity_snapshot_pipelines/research"))
+    sys.path.insert(0, str(args.checkout / "src/quant_research/research"))
     import intraday_engine as engine
 
     begin, end = (datetime.combine(now().date(), datetime.strptime(t, "%H:%M").time(), NY)

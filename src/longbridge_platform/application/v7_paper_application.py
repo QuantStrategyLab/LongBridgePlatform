@@ -18,7 +18,7 @@ from typing import Any
 from quant_platform_kit.common.runtime_target import build_runtime_target
 from quant_platform_kit.common.strategy_release import build_runtime_loaded_receipt
 from quant_platform_kit.common.strategy_release import build_strategy_release_identity
-from us_equity_strategies.v7_soxl_profile import (
+from quant_strategies.v7_soxl_profile import (
     SOXL_SOXX_CORE_ONLY_P2_V7_PROFILE,
     V7_CONFIG_SHA256,
     V7_UES_REVISION,
@@ -610,7 +610,7 @@ def build_v7_loaded_version_readback(
         raise V7PaperApplicationError("loaded source commit is unavailable")
     if source_commit != str(bound["source_commit"]).lower():
         raise V7PaperApplicationError("loaded source commit does not match application")
-    ues_revision = _installed_revision("us-equity-strategies")
+    ues_revision = _installed_revision("quant-strategies")
     qpk_revision = _installed_revision("quant-platform-kit")
     if ues_revision != V7_APPROVED_UES_REVISION:
         raise V7PaperApplicationError("loaded UES revision does not match the controlled source")

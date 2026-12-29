@@ -21,7 +21,7 @@ from quant_platform_kit.common.runtime_inputs import (
     build_portfolio_snapshot_from_account_state,
 )
 from quant_platform_kit.execution import SessionGuardedExecutionPort
-from us_equity_strategies.cash_only_equity import (
+from quant_strategies.cash_only_equity import (
     normalize_account_state_from_snapshot,
 )
 

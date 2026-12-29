@@ -1,6 +1,5 @@
 {
   "ops_dispatch": [
-    "runtime-guard.yml",
-    "inspect-hk-history-binding-gap.yml"
+    "runtime-guard.yml"
   ]
 }

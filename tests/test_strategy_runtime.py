@@ -269,7 +269,7 @@ class StrategyRuntimeTests(unittest.TestCase):
     def test_actual_pinned_soxl_keeps_risk_rejection_after_capital_wiring(self):
         from longbridge_platform.application.longbridge_portfolio import fetch_strategy_account_state
         from longbridge_platform.application.runtime_broker_adapters import build_runtime_broker_adapters
-        from us_equity_strategies import get_strategy_entrypoint
+        from quant_strategies import get_strategy_entrypoint
 
         runtime = self._capital_runtime(entrypoint=get_strategy_entrypoint("soxl_soxx_trend_income"))
         indicators = {
@@ -298,7 +298,7 @@ class StrategyRuntimeTests(unittest.TestCase):
         snapshot = adapters.build_portfolio_port(None, trade).get_portfolio_snapshot()
         with (
             patch.object(runtime.__class__, "_stamp_portfolio_risk_metadata", side_effect=lambda inputs: dict(inputs)),
-            patch("us_equity_strategies.entrypoints.record_strategy_decision"),
+            patch("quant_strategies.entrypoints.record_strategy_decision"),
         ):
             missing = runtime.evaluate(
                 translator=lambda key, **kwargs: key, derived_indicators=indicators,

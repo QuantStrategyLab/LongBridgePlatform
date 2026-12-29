@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 QPK_SRC = ROOT.parent / "QuantPlatformKit" / "src"
-UES_SRC = ROOT.parent / "UsEquityStrategies" / "src"
+UES_SRC = ROOT.parent / "QuantStrategies" / "src"
 
 
 def _has_catalog_marker(candidate: Path, package_name: str, marker: str) -> bool:
@@ -26,7 +26,7 @@ def _should_add_local_src(candidate: Path) -> bool:
     if candidate == UES_SRC:
         return _has_catalog_marker(
             candidate,
-            "us_equity_strategies",
+            "quant_strategies",
             "russell_top50_leader_rotation",
         )
     return True

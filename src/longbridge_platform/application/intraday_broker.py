@@ -6,7 +6,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from longport import openapi as sdk
-from us_equity_snapshot_pipelines.research import intraday_orders as policy
+from quant_research.research import intraday_orders as policy
 
 from . import broker_reconciliation as recon
 from .intraday_calls import Deferred, Throttled

@@ -142,7 +142,7 @@ def _locked_ues_revision(lock_text: str) -> str:
         sources = [
             package["source"]["git"]
             for package in packages
-            if package.get("name") == "us-equity-strategies"
+            if package.get("name") == "quant-strategies"
         ]
     except (KeyError, TypeError, ValueError) as exc:
         raise AdmissionError("UES lock entry is missing or invalid", reason='source_declarations_invalid') from exc
@@ -163,14 +163,14 @@ def _candidate_ues_revision() -> str:
         match.group(1)
         for dependency in dependencies
         if (match := re.match(
-            r"^us-equity-strategies\s*@\s*git\+https://github\.com/QuantStrategyLab/UsEquityStrategies\.git@([0-9a-f]{40})$",
+            r"^quant-strategies\s*@\s*git\+https://github\.com/QuantStrategyLab/QuantStrategies\.git@([0-9a-f]{40})$",
             dependency,
         ))
     ]
     if refs != [candidate]:
         raise AdmissionError("UES pyproject and uv.lock revisions differ", reason='source_declarations_invalid')
     qsl = tomllib.loads((root / "qsl.toml").read_text(encoding="utf-8"))
-    if qsl.get("qsl", {}).get("requires", {}).get("us_equity_strategies") != candidate:
+    if qsl.get("qsl", {}).get("requires", {}).get("quant_strategies") != candidate:
         raise AdmissionError("UES QSL contract and uv.lock revisions differ", reason='source_declarations_invalid')
     return candidate
 
@@ -188,7 +188,7 @@ def ues_revision_from_declarations(*, lock_text: str, project_text: str, qsl_tex
         match.group(1)
         for dependency in dependencies
         if (match := re.match(
-            r"^us-equity-strategies\s*@\s*git\+https://github\.com/QuantStrategyLab/UsEquityStrategies\.git@([0-9a-f]{40})$",
+            r"^quant-strategies\s*@\s*git\+https://github\.com/QuantStrategyLab/QuantStrategies\.git@([0-9a-f]{40})$",
             dependency,
         ))
     ]
@@ -198,7 +198,7 @@ def ues_revision_from_declarations(*, lock_text: str, project_text: str, qsl_tex
         qsl = tomllib.loads(qsl_text)
     except tomllib.TOMLDecodeError as exc:
         raise AdmissionError("UES QSL contract and uv.lock revisions differ", reason='source_declarations_invalid') from exc
-    if qsl.get("qsl", {}).get("requires", {}).get("us_equity_strategies") != candidate:
+    if qsl.get("qsl", {}).get("requires", {}).get("quant_strategies") != candidate:
         raise AdmissionError("UES QSL contract and uv.lock revisions differ", reason='source_declarations_invalid')
     return candidate
 

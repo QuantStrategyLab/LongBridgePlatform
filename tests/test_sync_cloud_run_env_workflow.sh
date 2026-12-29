@@ -542,17 +542,17 @@ ues = "e" * 40
 def declaration(name, pin):
     if name == "uv.lock":
         return (
-            '[[package]]\\nname = "us-equity-strategies"\\n'
-            'source = { git = "https://github.com/QuantStrategyLab/UsEquityStrategies.git?rev=%s#%s" }\\n' % (pin, pin)
+            '[[package]]\\nname = "quant-strategies"\\n'
+            'source = { git = "https://github.com/QuantStrategyLab/QuantStrategies.git?rev=%s#%s" }\\n' % (pin, pin)
         )
     if name == "pyproject.toml":
         return (
             "[project]\\ndependencies = ["
-            '"us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@%s"'
+            '"quant-strategies @ git+https://github.com/QuantStrategyLab/QuantStrategies.git@%s"'
             "]\\n" % pin
         )
     if name == "qsl.toml":
-        return '[qsl.requires]\\nus_equity_strategies = "%s"\\n' % pin
+        return '[qsl.requires]\\nquant_strategies = "%s"\\n' % pin
     raise SystemExit("unexpected declaration")
 
 def base_env():
