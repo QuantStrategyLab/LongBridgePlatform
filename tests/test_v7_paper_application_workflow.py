@@ -81,9 +81,9 @@ def test_fake_gcloud_logging_chain_accepts_json_text_and_missing_receipts(tmp_pa
         logs = tmp_path / "logs.json"
         output = tmp_path / "readback.json"
         command = (
-            "gcloud logging read 'fake-filter' --format=json > logs.json "
+            f"gcloud logging read 'fake-filter' --format=json > \"{logs}\" "
             f"&& {sys.executable} scripts/parse_v7_loaded_log.py "
-            f"--logs-file logs.json --application-id {application_id} "
+            f"--logs-file \"{logs}\" --application-id {application_id} "
             f"--revision {revision} --readback-out {output}"
         )
         result = subprocess.run(

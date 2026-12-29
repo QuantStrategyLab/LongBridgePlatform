@@ -563,7 +563,7 @@ def test_bound_v7_loaded_runtime_to_rebalance_isolated_validation_has_zero_write
         load_strategy_runtime_adapter_for_profile,
     )
     from longbridge_platform.strategy_runtime import LoadedStrategyRuntime
-    from test_v7_paper_preview import _available_inputs
+    from v7_paper_inputs import _available_inputs
     from longbridge_platform.notifications.telegram import build_translator
 
     binding = build_v7_runtime_binding(_record(), protected_env=_protected_env())
@@ -748,7 +748,7 @@ def test_v7_evidence_runtime_to_rebalance_uses_real_risk_and_fake_broker(monkeyp
     from longbridge_platform.strategy_loader import load_strategy_entrypoint_for_profile, load_strategy_runtime_adapter_for_profile
     import longbridge_platform.strategy_runtime as strategy_runtime_module
     from longbridge_platform.strategy_runtime import LoadedStrategyRuntime
-    from test_v7_paper_preview import _available_inputs
+    from v7_paper_inputs import _available_inputs
     from longbridge_platform.notifications.telegram import build_translator
 
     try:
