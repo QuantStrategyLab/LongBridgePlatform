@@ -72,7 +72,7 @@ def _required_sha256(value: object, *, field_name: str) -> str:
 
 def build_live_runtime_identity_digest(*, strategy_profile: str, runtime_config: Mapping[str, Any]) -> str:
     packages = {}
-    for name in ("quant-platform-kit", "us-equity-strategies"):
+    for name in ("quant-platform-kit", "quant-strategies"):
         distribution = importlib.metadata.distribution(name)
         try:
             direct_url = json.loads(distribution.read_text("direct_url.json") or "{}")

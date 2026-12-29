@@ -7,8 +7,8 @@ from datetime import datetime, time, timedelta
 from time import monotonic, sleep
 
 from longport import openapi as sdk
-from us_equity_snapshot_pipelines.research import intraday_orders as policy
-from us_equity_snapshot_pipelines.research.intraday_engine import Market, Quote
+from quant_research.research import intraday_orders as policy
+from quant_research.research.intraday_engine import Market, Quote
 
 from longbridge_platform.application.intraday_broker import (
     FUNDS, NY, EvidenceError, PaperBroker, _positions, _terms, cents, require, stamp, tag,

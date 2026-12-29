@@ -431,7 +431,7 @@ def test_qsl_application_request_does_not_follow_redirects() -> None:
 def _loaded_v7_readback(monkeypatch):
     from quant_platform_kit.common.runtime_target import build_runtime_target
     from longbridge_platform.strategy_loader import load_strategy_entrypoint_for_profile, load_strategy_runtime_adapter_for_profile
-    from us_equity_strategies import get_strategy_entrypoint
+    from quant_strategies import get_strategy_entrypoint
 
     binding = build_v7_runtime_binding(_record(), protected_env=_protected_env())
     monkeypatch.setenv("LONGBRIDGE_V7_PAPER_APPLICATION_JSON", json.dumps(binding))
@@ -464,7 +464,7 @@ def test_loaded_version_readback_uses_process_identity_and_stays_paused(monkeypa
     original = v7_paper_application._installed_revision
     monkeypatch.setattr(
         v7_paper_application, "_installed_revision",
-        lambda name: V7_APPROVED_UES_REVISION if name == "us-equity-strategies" else original(name),
+        lambda name: V7_APPROVED_UES_REVISION if name == "quant-strategies" else original(name),
     )
     readback = _loaded_v7_readback(monkeypatch)
     assert readback["activation_state"] == "applied_paused"
@@ -479,7 +479,7 @@ def test_plain_dca_installed_pin_does_not_renew_v7_approval(monkeypatch) -> None
     from longbridge_platform.application import v7_paper_application
 
     # Exercise the real installed package: M03 adoption cannot alter V7 authority.
-    assert v7_paper_application._installed_revision("us-equity-strategies") == "1d087fa424972d5d5ab02c4650ce9f039cb6711f"
+    assert v7_paper_application._installed_revision("quant-strategies") == "67ff52e6886a3a08260499212c1c2b38aab3e6e8"
     assert V7_APPROVED_UES_REVISION == "c16c81bdf21824615f7280554559adc6c721917c"
     with pytest.raises(V7PaperApplicationError, match="loaded UES revision"):
         _loaded_v7_readback(monkeypatch)
@@ -494,7 +494,7 @@ def test_loaded_version_readback_rejects_unapproved_ues(monkeypatch, observed_re
     original = v7_paper_application._installed_revision
     monkeypatch.setattr(
         v7_paper_application, "_installed_revision",
-        lambda name: observed_revision if name == "us-equity-strategies" else original(name),
+        lambda name: observed_revision if name == "quant-strategies" else original(name),
     )
     with pytest.raises(V7PaperApplicationError, match="loaded UES revision"):
         _loaded_v7_readback(monkeypatch)
@@ -752,7 +752,7 @@ def test_v7_evidence_runtime_to_rebalance_uses_real_risk_and_fake_broker(monkeyp
     from longbridge_platform.notifications.telegram import build_translator
 
     try:
-        from us_equity_strategies.entrypoints import soxl_soxx_core_only_p2_v7_execution_entrypoint
+        from quant_strategies.entrypoints import soxl_soxx_core_only_p2_v7_execution_entrypoint
     except ImportError:
         pytest.skip("installed UES revision predates the V7 execution entrypoint")
 

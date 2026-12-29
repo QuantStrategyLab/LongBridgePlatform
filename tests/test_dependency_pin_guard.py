@@ -34,13 +34,13 @@ def test_dependency_pin_guard_rejects_internal_qsl_git_ref_drift(tmp_path, monke
     new_strategy_ref = "2" * 40
     (tmp_path / "requirements.txt").write_text(
         "quant-platform-kit @ git+https://github.com/QuantStrategyLab/QuantPlatformKit.git@" + qpk_ref + "\n"
-        "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@"
+        "quant-strategies @ git+https://github.com/QuantStrategyLab/QuantStrategies.git@"
         + old_strategy_ref
         + "\n",
         encoding="utf-8",
     )
     (tmp_path / "constraints.txt").write_text(
-        "us-equity-strategies @ git+https://github.com/QuantStrategyLab/UsEquityStrategies.git@"
+        "quant-strategies @ git+https://github.com/QuantStrategyLab/QuantStrategies.git@"
         + new_strategy_ref
         + "\n",
         encoding="utf-8",
@@ -52,7 +52,7 @@ def test_dependency_pin_guard_rejects_internal_qsl_git_ref_drift(tmp_path, monke
 
     assert module.main() == 1
     output = capsys.readouterr().out
-    assert "inconsistent QuantStrategyLab dependency pin for UsEquityStrategies" in output
+    assert "inconsistent QuantStrategyLab dependency pin for QuantStrategies" in output
 
 
 def test_dependency_pin_guard_is_blocking_in_ci() -> None:
@@ -70,9 +70,9 @@ def test_ci_shared_checkouts_use_locked_refs() -> None:
 
     assert "name: Read locked shared dependency refs" in workflow
     assert "steps.locked-shared-refs.outputs.quant_platform_kit" in workflow
-    assert "steps.locked-shared-refs.outputs.us_equity_strategies" in workflow
+    assert "steps.locked-shared-refs.outputs.quant_strategies" in workflow
     assert "git -C external/QuantPlatformKit rev-parse HEAD" in workflow
-    assert "git -C external/UsEquityStrategies rev-parse HEAD" in workflow
+    assert "git -C external/QuantStrategies rev-parse HEAD" in workflow
     assert workflow.index("name: Verify shared repository refs") < workflow.index(
         "name: Smoke import pinned shared packages"
     )
@@ -100,7 +100,7 @@ def test_ci_installed_shared_identity_matches_lock(monkeypatch) -> None:
     refs = {
         package["name"]: package["source"]["git"].rsplit("#", 1)[1]
         for package in packages
-        if package["name"] in {"quant-platform-kit", "us-equity-strategies"}
+        if package["name"] in {"quant-platform-kit", "quant-strategies"}
     }
     identities = {name: {"vcs_info": {"commit_id": ref}} for name, ref in refs.items()}
 

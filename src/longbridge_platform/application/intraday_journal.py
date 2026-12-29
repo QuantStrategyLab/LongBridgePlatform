@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 
 from quant_platform_kit.cloud.ports import ObjectStore
-from us_equity_snapshot_pipelines.research import intraday_orders as policy
+from quant_research.research import intraday_orders as policy
 
 from .intraday_broker import NY, _fills, require, stamp
 

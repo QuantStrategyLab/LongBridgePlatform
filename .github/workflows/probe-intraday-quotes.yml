@@ -51,8 +51,8 @@ jobs:
       - name: Checkout standalone engine
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          repository: QuantStrategyLab/UsEquitySnapshotPipelines
-          ref: 69cf5eed583ae6c522aaacdd34dad2c46e353082
+          repository: QuantStrategyLab/QuantResearch
+          ref: 4efb978e9392d814db8c091c87e90a34a3953697
           path: external/engine
           persist-credentials: false
       - name: Set up Python

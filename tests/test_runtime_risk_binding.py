@@ -203,7 +203,7 @@ class LongBridgeRuntimeRiskBindingTests(unittest.TestCase):
                         merged_runtime_config=dict(entrypoint.manifest.default_config),
                     )
                     with patch.object(strategy_runtime_module, "_installed_ues_revision", return_value="fake-ues-revision"):
-                        with patch("us_equity_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
+                        with patch("quant_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
                             result = runtime.evaluate(
                                 translator=lambda key, **_k: key,
                                 benchmark_history=[{"close": 1.0}],
@@ -224,7 +224,7 @@ class LongBridgeRuntimeRiskBindingTests(unittest.TestCase):
             merged_runtime_config=dict(entrypoint.manifest.default_config),
         )
         with patch.object(strategy_runtime_module, "_installed_ues_revision", return_value="ues-revision"):
-            with patch("us_equity_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
+            with patch("quant_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
                 result = runtime.evaluate(
                     translator=lambda key, **_k: key,
                     benchmark_history=[{"close": 1.0}],
@@ -251,7 +251,7 @@ class LongBridgeRuntimeRiskBindingTests(unittest.TestCase):
             merged_runtime_config=dict(entrypoint.manifest.default_config),
         )
         with patch.object(strategy_runtime_module, "_installed_ues_revision", return_value="ues-revision"):
-            with patch("us_equity_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
+            with patch("quant_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
                 result = runtime.evaluate(
                     translator=lambda key, **_k: key,
                     benchmark_history=[{"close": 1.0}],
@@ -274,7 +274,7 @@ class LongBridgeRuntimeRiskBindingTests(unittest.TestCase):
             merged_runtime_config=dict(entrypoint.manifest.default_config),
         )
         with patch.object(strategy_runtime_module, "_installed_ues_revision", return_value="ues-revision"):
-            with patch("us_equity_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
+            with patch("quant_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
                 result = runtime.evaluate(
                     translator=lambda key, **_k: key,
                     benchmark_history=[{"close": 1.0}],
@@ -292,7 +292,7 @@ class LongBridgeRuntimeRiskBindingTests(unittest.TestCase):
             merged_runtime_config=dict(entrypoint.manifest.default_config),
         )
         with patch.object(strategy_runtime_module, "_installed_ues_revision", return_value="ues-revision"):
-            with patch("us_equity_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
+            with patch("quant_strategies.signals.resolve_external_market_signal_inputs", return_value={}):
                 result = runtime.evaluate(
                     translator=lambda key, **_k: key,
                     benchmark_history=[{"close": 1.0}],

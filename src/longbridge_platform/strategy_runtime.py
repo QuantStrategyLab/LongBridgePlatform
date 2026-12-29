@@ -61,7 +61,7 @@ def _parse_small_account_hold_policy(raw: Any) -> SmallAccountRiskHoldPolicy | N
 def _installed_ues_revision() -> str | None:
     """Read the VCS revision of the installed UES distribution."""
     try:
-        distribution = importlib_metadata.distribution("us-equity-strategies")
+        distribution = importlib_metadata.distribution("quant-strategies")
         raw_direct_url = distribution.read_text("direct_url.json")
         if not raw_direct_url:
             return None
@@ -354,7 +354,7 @@ class LoadedStrategyRuntime:
 
         as_of = datetime.now(timezone.utc)
         resolved_available_inputs = self._stamp_portfolio_risk_metadata(available_inputs)
-        from us_equity_strategies.signals import resolve_external_market_signal_inputs
+        from quant_strategies.signals import resolve_external_market_signal_inputs
         resolved_available_inputs.update(
             resolve_external_market_signal_inputs(
                 strategy_profile=self.profile,

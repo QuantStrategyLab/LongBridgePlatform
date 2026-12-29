@@ -17,10 +17,10 @@ def verify(root: Path) -> None:
             (root / "pyproject.toml").read_text(encoding="utf-8"),
             (root / "uv.lock").read_text(encoding="utf-8"),
         )
-        raw = metadata.distribution("us-equity-strategies").read_text("direct_url.json")
+        raw = metadata.distribution("quant-strategies").read_text("direct_url.json")
         installed = json.loads(raw or "{}")
         vcs = installed.get("vcs_info", {})
-        if vcs.get("vcs") != "git" or vcs.get("commit_id") != pins["us-equity-strategies"]:
+        if vcs.get("vcs") != "git" or vcs.get("commit_id") != pins["quant-strategies"]:
             raise Incomplete("Installed UES does not match the frozen source pin")
     except (OSError, ValueError, TypeError, AttributeError, metadata.PackageNotFoundError) as exc:
         raise Incomplete("UES revision evidence unavailable or invalid") from exc

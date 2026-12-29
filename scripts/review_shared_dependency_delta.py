@@ -11,7 +11,7 @@ from pathlib import Path
 
 REPOSITORIES = {
     "quant-platform-kit": "QuantPlatformKit",
-    "us-equity-strategies": "UsEquityStrategies",
+    "quant-strategies": "QuantStrategies",
 }
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_OUTPUT = 2_000_000

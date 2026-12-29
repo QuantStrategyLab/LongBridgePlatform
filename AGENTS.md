@@ -11,7 +11,7 @@ execution layer; strategy research stays in the strategy repositories.
 ## Stack
 
 Python 3.11+ (3.12 in CI), uv with `uv.lock`, pytest with coverage, ruff, Docker and Cloud
-Run. Pins QuantPlatformKit, UsEquityStrategies and UsEquitySnapshotPipelines.
+Run. Pins QuantPlatformKit, QuantStrategies and QuantResearch.
 
 ## Layout
 

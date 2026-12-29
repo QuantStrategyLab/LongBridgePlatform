@@ -32,8 +32,6 @@
     "qsl.toml",
     "Dockerfile",
     "config/",
-    "scripts/paper_executor_grant.py",
-    "scripts/paper_scheduler_get_iam.py",
     "scripts/refresh_longport_access_token.py"
   ]
 }

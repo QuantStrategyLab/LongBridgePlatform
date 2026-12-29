@@ -11,7 +11,7 @@ from quant_platform_kit.common.strategy_contracts import (
     StrategyEntrypoint,
     StrategyRuntimeAdapter,
 )
-from us_equity_strategies import get_strategy_entrypoint
+from quant_strategies import get_strategy_entrypoint
 
 from longbridge_platform.strategy_registry import (
     LONGBRIDGE_PLATFORM as PLATFORM,
@@ -81,7 +81,7 @@ def load_strategy_execution_entrypoint_for_profile(
     if materials.get("strategy_release") is None:
         raise ValueError("V7 execution entrypoint requires a strategy release")
     try:
-        from us_equity_strategies.entrypoints import soxl_soxx_core_only_p2_v7_execution_entrypoint
+        from quant_strategies.entrypoints import soxl_soxx_core_only_p2_v7_execution_entrypoint
     except ImportError as exc:
         raise ValueError("V7 execution entrypoint is unavailable in the installed UES revision") from exc
     return soxl_soxx_core_only_p2_v7_execution_entrypoint

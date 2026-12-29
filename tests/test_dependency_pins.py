@@ -13,12 +13,12 @@ def test_longport_stays_on_python_312_compatible_major() -> None:
 def test_installed_ues_matches_all_source_declarations():
     root = Path(__file__).resolve().parents[1]
     lock = tomllib.loads((root / "uv.lock").read_text())
-    package, = [p for p in lock["package"] if p["name"] == "us-equity-strategies"]
+    package, = [p for p in lock["package"] if p["name"] == "quant-strategies"]
     revision = package["source"]["git"].rsplit("#", 1)[1]
     project = tomllib.loads((root / "pyproject.toml").read_text())
     requirement, = [d for d in project["project"]["dependencies"]
-                    if d.startswith("us-equity-strategies @")]
+                    if d.startswith("quant-strategies @")]
     assert requirement.endswith("@" + revision)
-    assert tomllib.loads((root / "qsl.toml").read_text())["qsl"]["requires"]["us_equity_strategies"] == revision
-    installed = json.loads(metadata.distribution("us-equity-strategies").read_text("direct_url.json"))
+    assert tomllib.loads((root / "qsl.toml").read_text())["qsl"]["requires"]["quant_strategies"] == revision
+    installed = json.loads(metadata.distribution("quant-strategies").read_text("direct_url.json"))
     assert installed["vcs_info"]["commit_id"] == revision

@@ -113,7 +113,7 @@ class Feed:
         self.opening = opening
 
     def __call__(self, source, now):
-        from us_equity_snapshot_pipelines.research import intraday_engine as engine
+        from quant_research.research import intraday_engine as engine
 
         if not self.opening:
             self._start(engine, source, now)
