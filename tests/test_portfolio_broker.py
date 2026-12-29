@@ -185,6 +185,15 @@ def test_repeated_page_and_fund_sweep():
     assert history.complete and sorted(m.kind for m in history.rows) == ["conversion", "deposit"]
 
 
+def test_repeated_page_of_the_asked_size_is_not_complete():
+    ctx = Context()
+    ctx.flows = [movement("deposit", 2), movement("deposit", 2), movement("deposit", 3)]
+    assert not adapter(ctx, page_size=1).movements(START).complete
+    ctx.flows[1] = movement("deposit", 2, business="Stock")
+    history = adapter(ctx, page_size=1).movements(START)
+    assert history.complete and len(history.rows) == 3
+
+
 def test_charge_requests_are_bounded_and_reach_every_order():
     ctx = Context()
     for _ in range(8):

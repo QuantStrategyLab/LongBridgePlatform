@@ -231,9 +231,14 @@ class PortfolioBroker:
             previous = None
             for page in range(1, self.cfg.max_pages + 1):
                 rows = self.trade.cash_flow(start_at=start, end_at=stop, page=page, size=self.cfg.page_size)
-                terms = [(r.business_time, r.currency, r.balance, r.transaction_flow_name, r.description) for r in rows]
+                terms = [(r.business_time, r.currency, r.balance, r.transaction_flow_name, r.description,
+                          str(r.direction), str(r.business_type), r.symbol) for r in rows]
                 if rows and terms == previous:
-                    break  # The endpoint can ignore the page number and repeat a complete answer.
+                    # The endpoint can ignore page and size and repeat a complete answer. A page of just
+                    # the asked size proves nothing: rows after it can be missing.
+                    if len(rows) <= self.cfg.page_size:
+                        return History(tuple(result), False)
+                    break
                 previous = terms
                 for row in rows:
                     at = row.business_time.astimezone(self.zone)
