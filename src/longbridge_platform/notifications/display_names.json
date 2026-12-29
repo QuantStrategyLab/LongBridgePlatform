@@ -26,10 +26,6 @@
     }
   },
   "domains": {
-    "cn_equity": {
-      "en": "CN A-share",
-      "zh": "A股"
-    },
     "us_equity": {
       "en": "US Equity",
       "zh": "美股"
@@ -61,7 +57,6 @@
     "firstrade": "Firstrade",
     "ibkr": "IBKR",
     "longbridge": "LongBridge",
-    "qmt": "QMT",
     "schwab": "Schwab"
   },
   "senders": {
@@ -71,50 +66,6 @@
     }
   },
   "strategies": {
-    "cn_chinext_growth_momentum_quality": {
-      "en": "CN ChiNext Growth Momentum Quality",
-      "zh": "创业板成长动量质量"
-    },
-    "cn_chinext_growth_momentum_quality_snapshot": {
-      "en": "CN ChiNext Growth Quality Snapshot",
-      "zh": "创业板成长质量快照"
-    },
-    "cn_chinext_tactical_rotation": {
-      "en": "CN ChiNext Tactical Rotation",
-      "zh": "创业板战术轮动"
-    },
-    "cn_csi500_multi_factor_snapshot": {
-      "en": "CN CSI 500 Multi-Factor Snapshot",
-      "zh": "A股中证500多因子"
-    },
-    "cn_dividend_quality_snapshot": {
-      "en": "CN Dividend Quality",
-      "zh": "A股红利质量"
-    },
-    "cn_equity_combo": {
-      "en": "CN Alpha Combo",
-      "zh": "A股进取组合"
-    },
-    "cn_index_etf_tactical_rotation": {
-      "en": "CN Index ETF Tactical Rotation",
-      "zh": "A股宽基ETF战术轮动"
-    },
-    "cn_industry_etf_rotation": {
-      "en": "CN Industry ETF Rotation",
-      "zh": "A股行业ETF轮动"
-    },
-    "cn_industry_etf_rotation_aggressive": {
-      "en": "CN ETF Rotation",
-      "zh": "A股ETF轮动"
-    },
-    "cn_star_growth_momentum_quality": {
-      "en": "CN STAR Growth Momentum Quality",
-      "zh": "科创板成长动量质量"
-    },
-    "cn_stock_momentum_rotation": {
-      "en": "CN Stock Momentum Rotation",
-      "zh": "A股股票动量轮动"
-    },
     "global_etf_confidence_vol_gate": {
       "en": "Global ETF Confidence Vol Gate",
       "zh": "全球 ETF 置信波动门控"
