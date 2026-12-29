@@ -1,15 +1,19 @@
 name: Probe intraday quotes
 
+# The AgentOps timer starts this from 12:15 UTC on 29 to 31 December. A start of
+# GitHub's own comes hours late. A second start waits, so both never read at once.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "20 13 29-31 12 *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: probe-intraday-quotes
+  cancel-in-progress: false
+
 jobs:
-  # 13:20 UTC is 08:20 ET. Delay allocation of the second six-hour runner
+  # The run starts between 07:15 and 08:30 ET. Delay allocation of the second six-hour runner
   # independently of morning success, retaining the five-minute overlap.
   delay:
     if: &main github.repository == 'QuantStrategyLab/LongBridgePlatform' && github.ref == 'refs/heads/main'
