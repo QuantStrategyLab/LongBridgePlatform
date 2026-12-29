@@ -21,15 +21,21 @@ def adapter(cfg):
     return Settings(simulated_account=TARGET_SECRETS[cfg.login] == TARGET_SECRETS["paper"], **cfg.adapter)
 
 
-def session(login):
+def trade(login):
+    """The configuration of the login and the reads of its trade side."""
     token = job.secret(TARGET_SECRETS[login])
     at = job.now().astimezone(NY)
     require(datetime.fromtimestamp(decode_token_expiry_unix(token), NY)
             > max(at, at.replace(hour=16, minute=10, second=0, microsecond=0)), "expiry")
     config = sdk.Config(job.secret(APP_KEY_SECRETS[login]), job.secret(APP_SECRET_SECRETS[login]), token,
                         enable_print_quote_packages=False)
-    trade = sdk.TradeContext(config)
-    return SimpleNamespace(**{name: getattr(trade, name) for name in READS}), sdk.QuoteContext(config)
+    context = sdk.TradeContext(config)
+    return SimpleNamespace(**{name: getattr(context, name) for name in READS}), config
+
+
+def session(login):
+    reads, config = trade(login)
+    return reads, sdk.QuoteContext(config)
 
 
 def connect(cfg, settings, state):

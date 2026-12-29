@@ -19,3 +19,16 @@ special here.
   The approval must accept account facts that are 90 seconds old.
 - `echoes_tag` stays off until the probe has shown that the remark of an
   order comes back.
+
+## Daily account report
+
+[Deploy account reports](../.github/workflows/deploy-account-report.yml) on
+`main` installs one read-only job per entry of `PORTFOLIO_REPORTS`, runs it
+and schedules it. The format is in the portfolio job page of the kit.
+
+- A real account uses its read-only login: `login` is the object with the
+  token and `adapter` is `{"client_id": "<client id>", "currency": "HKD"}`.
+  The client renews that token, so the job needs to read and write the object.
+- The simulated account has no read-only login: `login` is `paper` and
+  `adapter` is `{"currency": "USD"}`. It reports no deposits or withdrawals.
+- `currency` is used when a period has no deposit or withdrawal.
