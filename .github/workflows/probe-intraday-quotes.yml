@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: QuantStrategyLab/QuantResearch
-          ref: 4efb978e9392d814db8c091c87e90a34a3953697
+          ref: 326396c86d3a867e3d4b3c0f53f4338fe259651d
           path: external/engine
           persist-credentials: false
       - name: Set up Python

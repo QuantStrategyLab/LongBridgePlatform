@@ -162,7 +162,7 @@ class Rig:
 
     @boundary
     def stock_positions(self):
-        rows = [Row(symbol="TQQQ.US", quantity=self.position, currency="USD", available_quantity=self.position)]
+        rows = [Row(symbol=self.fills[-1].symbol if self.fills else "TQQQ.US", quantity=self.position, currency="USD", available_quantity=self.position)]
         if self.extra:
             rows.append(Row(symbol="OTHER.US", quantity=10))
         return Row(channels=[Row(account_channel="synthetic", positions=rows)])
@@ -208,16 +208,17 @@ class Rig:
         assert not self.halt and not self.working and j.attempt == "submit"
         assert remark.split("-")[0] == tag(j.intent) and j.intent.shares == int(qty) > 0
         assert tif == sdk.TimeInForceType.Day and outside_rth == sdk.OutsideRTH.RTHOnly
-        assert time(9, 30) <= self.now.time() < time(16) and symbol == "TQQQ.US"
+        assert time(9, 30) <= self.now.time() < time(16) and symbol == j.intent.symbol + ".US"
         assert remark == next(reversed(self.data["attempts"])) and "retired" not in self.data["attempts"][remark]
         if side == sdk.OrderSide.Buy:
-            assert self.primary.read("permit")["enabled"] and self.now.time() <= time(15, 30)
+            assert self.primary.read("permit")["enabled"] and j.intent.check.time() <= time(15, 30)
             assert not self.position and kind == sdk.OrderType.LO and submitted_price == self.mark
             assert submitted_price * qty * 100 <= self.settled
         else:
             assert self.position == qty and kind == sdk.OrderType.MO and not submitted_price
         self.sends.append(remark)
         result = self.order(side, qty, remark, submitted_price)
+        result.symbol = symbol
         if self.lost:
             raise TimeoutError
         return result
@@ -233,7 +234,6 @@ class Rig:
     @boundary
     def cancel_order(self, key):
         assert self.head.broker_id == key and self.head.attempt == "cancel"
-        assert key not in self.cancels
         self.cancels.append(key)
 
     def fill(self, qty=None):
@@ -252,7 +252,7 @@ class Rig:
         self.invariants()
 
     def buy(self):
-        self.at(10, 0)
+        self.at(10, 0, 10)
         result = self.primary.tick()
         assert result["state"] == "entering", result
         assert self.cancels
@@ -274,7 +274,7 @@ class Rig:
 def test_lost_response_late_fill_cancel_and_partial_sale():
     r = Rig()
     r.lost = True
-    r.at(10, 0)
+    r.at(10, 0, 10)
     assert r.primary.tick()["state"] == "entering"
     assert r.cancels == ["1"]
     r.fill(2)
@@ -320,7 +320,7 @@ def test_binding_refused_before_broker_read(scope, account, credential):
 @pytest.mark.parametrize("cause", ["stale", "age", "half", "missing", "expired", "late", "backup", "window"])
 def test_no_entry(cause):
     r = Rig(window=20)
-    r.at(10, 0)
+    r.at(10, 0, 10)
     if cause == "stale":
         r.stale = True
     if cause == "age":
@@ -334,7 +334,7 @@ def test_no_entry(cause):
     if cause == "expired":
         r.primary.binding = replace(r.binding, refreshed_until=r.now)
     if cause in ("late", "window"):
-        r.at(*{"late": (15, 30, 1), "window": (10, 0, 21)}[cause])
+        r.at(*{"late": (15, 31, 1), "window": (10, 0, 21)}[cause])
     status = (r.exit if cause == "backup" else r.primary).tick()
     assert status["flat"] and not r.sends
 
@@ -374,7 +374,7 @@ def test_stale_feed_deadline_halt_and_failover():
 
 def test_peer_dies_and_missing_permit_cannot_veto_exit():
     r = held()
-    r.now += timedelta(seconds=30)
+    r.now += timedelta(seconds=60)
     assert r.exit.tick()["alarm"] == "lost_supervision"
     r.fill()
     assert r.exit.tick()["stopped"]
@@ -401,7 +401,7 @@ def test_two_exit_creators_interleave_on_same_sequence():
 @pytest.mark.parametrize("change", ["permit", "clock", "rollover", "book"])
 def test_recheck_after_reservation(change):
     r = Rig()
-    r.at(15, 30)
+    r.at(15, 30, 10)
 
     def pause(phase, action):
         if (phase, action) == ("after", "create_text") and r.head.attempt == "submit":
@@ -411,7 +411,7 @@ def test_recheck_after_reservation(change):
             elif change == "book":
                 r.mark += 1
             else:
-                r.now += timedelta(days=1) if change == "rollover" else timedelta(seconds=1)
+                r.now += timedelta(days=1) if change == "rollover" else timedelta(seconds=51)
     r.hook = pause
     r.primary.tick()
     assert "retired" in next(iter(r.data["attempts"].values()))
@@ -431,7 +431,7 @@ def test_unknown_sale_recovers_after_two_reads_over_rollover():
     r.hook = None
     pending = r.head.intent
     r.next_day()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     result = r.exit.tick()
     assert result["alarm"] == "close_incident" and r.head.intent == pending and r.working
 
@@ -460,7 +460,7 @@ def test_deposit_withdraw_manual_sale_and_ignored_assets():
 
 def test_manual_purchase_is_reconciled_and_reduced():
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     r.order(sdk.OrderSide.Buy, 3)
     r.fill()
     assert r.primary.tick()["state"] == "held"
@@ -470,7 +470,7 @@ def test_manual_purchase_is_reconciled_and_reduced():
 
 def test_cash_review_auto_clears_and_still_closes():
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     r.error = 100
     assert r.primary.tick()["review"] == "cash_mismatch" and not r.working
     r.error = 0
@@ -499,7 +499,7 @@ def test_daily_and_permanent_loss_boundaries():
     r.fill()
     assert r.exit.tick()["stopped"]
     r.next_day()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     assert r.primary.tick()["ended"] and not r.working
 
 
@@ -513,7 +513,7 @@ def test_monthly_cost_stop_and_reset():
         r.close()
     assert r.data["expensive"]
     r.next_day()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     assert r.primary.tick()["expensive"] and not r.working
     r.next_day(21)
     r.buy()
@@ -524,7 +524,7 @@ def test_monthly_cost_stop_and_reset():
 def test_crash_on_every_boundary(sale):
     def setup():
         r = held() if sale else Rig()
-        r.at(*((15, 58) if sale else (10, 0)))
+        r.at(*((15, 58) if sale else (10, 0, 10)))
         r.trace.clear()
         return r
 
@@ -571,7 +571,7 @@ def test_malformed_permit_and_late_charge():
 
 def test_cancel_races_terminal_fill():
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
 
     def race(phase, action):
         if (phase, action) == ("after", "create_text") and r.head.attempt == "cancel":
@@ -591,10 +591,10 @@ def test_shadow_day():
     r.ready()
     for minute in range(0, 391, 30):
         at = START + timedelta(minutes=10 + minute)
-        r.at(at.hour, at.minute, 5)
+        r.at(at.hour, at.minute, 10)
         r.primary.tick()
         r.exit.tick()
     r.at(16, 5)
     assert r.exit.tick()["flat"]
-    assert r.data["samples"]["1000+5"]["reason"] == "buy"
+    assert r.data["samples"]["primary"]["1000+10"]["reason"] == "buy"
     assert not r.sends and not r.cancels

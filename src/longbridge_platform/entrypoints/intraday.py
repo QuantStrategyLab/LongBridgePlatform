@@ -14,7 +14,7 @@ from longbridge_platform.application.intraday_broker import (
     FUNDS, NY, EvidenceError, PaperBroker, _positions, _terms, cents, require, stamp, tag,
 )
 from longbridge_platform.application.intraday_calls import Calls, Deferred, Throttled
-from longbridge_platform.application.intraday_journal import Journal, _at, adopt, risk
+from longbridge_platform.application.intraday_journal import Journal, _at, adopt, risk, summary
 
 
 @dataclass(frozen=True)
@@ -81,16 +81,6 @@ def _quotes(books, now, settings):
     return result
 
 
-def _market(binding, settings, now):
-    try:
-        market = binding.feed(settings.source, now)
-        if market.now.date() == now.date() and market.through <= now:
-            return market
-    except Exception:
-        pass
-    return Market(now, time(16), {}, now.replace(hour=0, minute=0), 0, (), {})
-
-
 def _calendar(q, day):
     try:
         days = q.trading_days(sdk.Market.US, day, day)
@@ -117,6 +107,25 @@ class Job:
         self.status = dict(state="review", flat=False, review="unavailable", alarm="unavailable")
         self.day = clock().date()
         self.close = _calendar(binding.quotes, self.day)
+        self.market = self.confirmed = self.missing = None
+        self.lost = False
+        self.resume_at = None
+        prior = self.read(self.role)
+        try:
+            at = _at(prior["at"])
+            if at.date() != self.day or at > clock():
+                return
+            self.resume_at = clock() + timedelta(seconds=30)
+            if prior["role"] != self.role or prior["revision"] != settings.revision:
+                return
+            self.lost = prior.get("lost_supervision") is True
+            self.confirmed, self.missing = _at(prior.get("confirmed")), _at(prior.get("missing"))
+            ready = _at(prior["ready"])
+            if ready.date() == self.day and ready <= at and ready.time() <= time(9, 25):
+                self.ready, self.complete = ready, _at(prior.get("broker_at"))
+                self.status = prior
+        except (KeyError, ValueError, TypeError, AttributeError):
+            pass
 
     def _verify(self):
         s, b = self.s, self.binding
@@ -139,13 +148,20 @@ class Job:
             return timedelta(0)
         try:
             ready = _at(peer["ready"])
-            if not timedelta(0) <= now - _at(peer["broker_at"]) <= timedelta(seconds=45):
+            if not timedelta(0) <= now - _at(peer["broker_at"]) <= timedelta(seconds=120):
                 return None
             if (ready.date() == self.day and max(self.ready, ready) <= start
                     and peer["role"] == self.peer and peer["revision"] == self.s.revision):
                 return now - _at(peer["at"])
         except (KeyError, ValueError, TypeError, AttributeError):
             return None
+
+    def _fresh(self, peer, now):
+        try:
+            return all(timedelta() <= now - t <= timedelta(seconds=45)
+                       for t in (self.complete, _at(peer.get("broker_at"))))
+        except (TypeError, ValueError):
+            return False
 
     def _allowed(self, permit, now):
         try:
@@ -156,12 +172,33 @@ class Job:
         except (KeyError, ValueError, TypeError):
             return False
 
+    def _market(self):
+        start = self.clock()
+        check = policy.latest_check(start)
+        try:
+            market = self.binding.feed(self.s.source, start)
+            if (market.now.date() == self.day and market.through <= start and check
+                    and start >= check + timedelta(seconds=10) and market.through >= check
+                    and (self.missing != check or self.clock() - check <= timedelta(seconds=self.s.window))):
+                self.confirmed = check
+                if self.missing == check:
+                    self.missing = None
+                self.market = market
+                return market, start
+        except Exception:
+            pass
+        if check and self.confirmed != check:
+            self.missing = check
+        empty = Market(start, time(16), {}, start.replace(hour=0, minute=0), 0, (), {})
+        return self.market or empty, None
+
     def _decide(self, j, data, right, broker, b):
         if not self.close:
             self.close = _calendar(self.binding.quotes, self.day)
-        market = _market(self.binding, self.s, self.clock())
-        trades = broker.prices()
-        books = _books(self.binding.quotes, trades, self.clock)
+        market, polled = self._market()
+        # A locked, flat account needs no ETF prices during close reconciliation.
+        trades = {} if j.locked and not j.entry and not b.position else broker.prices()
+        books = _books(self.binding.quotes, trades, self.clock) if trades else {}
         j, b = _residual(j, data, b, broker.manual, self.clock())
         peer, permit = self.read(self.peer), self.read("permit")
         require(not self.log.store.exists(self.log.path(j.sequence + 1)), "stale_head")
@@ -179,27 +216,29 @@ class Job:
         self.reconciled = j
         m = replace(market, now=now, close=self.close or time(16), quotes=quotes)
         check = policy.latest_check(now)
-        if check and now - check >= timedelta(seconds=self.s.window):
-            if m.through < check and j.entry:
-                j = replace(j, closing=True)
-            if now - check > timedelta(seconds=self.s.window):
-                controls = replace(controls, live_quotes=False)
+        if not check or m.through < check:
+            polled = None
+        window = timedelta(seconds=self.s.window)
+        fresh = polled is not None and now - check <= window and self._fresh(peer, now)
+        controls = replace(controls, live_quotes=controls.live_quotes and fresh, confirmed_check=self.confirmed)
+        if check and self.confirmed != check and j.entry and now - check >= window:
+            j = replace(j, closing=True)
         result = _plan(m, controls, j, b, data, backup=self.backup, peer_age=age, just_written=right)
         if broker.review == "history_pending" and result.action == "wait" and not result.journal.closing:
             raise Deferred
-        return result, b, books, now, allowed, age
+        return result, b, books, now, allowed, age, m, polled
 
     def _stalled(self, j, checked):
-        # A peer may retire this reservation after a minute, so a stalled creator gives it up long before.
         now = self.clock()
         return now - checked > timedelta(seconds=3) or j.attempt == "submit" and now - j.since > timedelta(seconds=30)
 
-    def _send(self, j, broker, data, books, now, b):
+    def _send(self, j, broker, data, books, b):
         intent = j.intent
         attempt = data["attempts"][tag(intent, data["attempts"])]
         require(not self.backup or intent.side == "sell" or j.attempt == "cancel", "exit_only")
         # Pace first. Nothing may wait between the last facts and the write.
-        self.trade.room(2 if intent.side == "sell" else 1, True)
+        buy = j.attempt == "submit" and intent.side == "buy"
+        self.trade.room(6 if buy else 2 if intent.side == "sell" else 1, True)
         checked = self.clock()
         require(not self.log.store.exists(self.log.path(j.sequence + 1)), "stale_head")
         if intent.side == "sell":
@@ -210,7 +249,12 @@ class Job:
                 return
             require(free >= intent.shares, "unavailable_shares")
             require(self.clock().date() == self.day and self.clock().time() < self.close, "session_changed")
-        if self._stalled(j, checked):
+        if buy:
+            peer, permit = self.read(self.peer), self.read("permit")
+        now = self.clock()
+        if self._stalled(j, checked) or buy and (
+                not self._fresh(peer, now) or not self._allowed(permit, now)
+                or now - intent.check > timedelta(seconds=self.s.window)):
             self._abandon(j)
             return
         self.dispatching = True
@@ -234,16 +278,6 @@ class Job:
             raise Deferred
         return self.cached[1]
 
-    def _batch(self, j, right, refresh):
-        if j.attempt:
-            self.status.update(attempt=j.attempt, flat=False, closing=j.closing, sequence=j.sequence,
-                               attempt_since=stamp(j.since),
-                               state="closing" if j.closing else "entering")
-        if j.attempt and not right:
-            # Leave two calls to verify and cancel a working remainder.
-            return 12 if j.attempt == "submit" and j.intent.side == "buy" else 8
-        return 8 if refresh or self.trade.as_of else 4
-
     def _snapshot(self, broker, right):
         j = broker.j
         if right:
@@ -264,19 +298,35 @@ class Job:
             qty = sum(f.quantity for f in j.fills)
             return policy.DaySnapshot(True, 0, broker.data["equity"], qty, j.entry.symbol, qty)
 
+    def _history_due(self, now, close):
+        if time(15, 50) <= now.time() < close:
+            return False
+        if not self.history or self.history.time() < close <= now.time():
+            return True
+        # A refresh first due inside the signal window can wait until the window ends.
+        due = self.history + timedelta(minutes=10)
+        check = policy.latest_check(now)
+        if check and check <= due and now - check <= timedelta(seconds=self.s.window):
+            return False
+        return now >= due
+
     def _read(self, broker, right):
         j, now = broker.j, self.clock()
         close = self.close or time(16)
-        refresh = (not self.history or (now - self.history).total_seconds() >= 600
-                   or self.history.time() < close <= now.time())
-        self.trade.priority = bool(right or j.attempt)
-        if self.trade.as_of and not self.trade.priority:
-            self.trade.priority = "backlog"
+        refresh = self._history_due(now, close)
+        if j.attempt:
+            self.status.update(attempt=j.attempt, flat=False, closing=j.closing, sequence=j.sequence,
+                               attempt_since=stamp(j.since), state="closing" if j.closing else "entering")
+            refresh = j.since.date() < now.date()
+            self.trade.priority = "sale" if j.intent.side == "sell" else True
+        else:
+            self.trade.priority = "backlog" if refresh or self.trade.as_of else False
         start = self.trade.clock()
         try:
-            if not self.trade.priority and start < self.next_read:
+            if not self.trade.priority and start < self.next_read and self.cached and self.cached[0] == j.sequence:
                 raise Deferred
-            self.trade.room(self._batch(j, right, refresh), self.trade.priority)
+            # Four live reads, plus room to advance at least one cached history page or read our detail.
+            self.trade.room(5 if self.trade.priority and not right else 4, self.trade.priority)
         except Deferred:
             return self._cached(broker, now, close)
         self.cached = None
@@ -287,17 +337,16 @@ class Job:
             self.complete = self.clock()
             if not broker.manual and not j.attempt:
                 self.cached = j.sequence, b
-        self.next_read = start + (5 if time(15, 55) <= now.time() < time(15, 58, 15) else 15)
+        interval = 20 if not j.entry and not self.s.shadow else 15
+        self.next_read = start + (5 if time(15, 55) <= now.time() < time(15, 58, 15) else interval)
         return b
 
     def _resume(self, broker, now, refresh):
         j = broker.j
         ids = (j.broker_id,) if j.broker_id else ()
         self.trade.as_of = self.trade.as_of or now
-        # Across midnight only history covers the reservation's trading day.
-        prior_day = j.attempt and j.since.date() < now.date()
         try:
-            b = broker.snapshot(_at(broker.data["since"]), ids, refresh or prior_day or bool(self.trade.pages))
+            b = broker.snapshot(_at(broker.data["since"]), ids, refresh)
         except Exception as exc:
             if isinstance(exc.__cause__ or exc, Deferred):
                 raise Deferred from None
@@ -332,7 +381,8 @@ class Job:
         # The peer may append its own reading meanwhile. Retire the same reservation on the new head.
         for _ in range(3):
             head, data = self.log.head()
-            if (head.attempt, head.intent, head.since) != (right.attempt, right.intent, right.since):
+            if (head.attempt, head.intent, head.since, head.cancel_at) != (
+                    right.attempt, right.intent, right.since, right.cancel_at):
                 return
             attempt = data["attempts"][tag(head.intent, data["attempts"])]
             if right.attempt != "cancel" and attempt["prior"] != right.sequence - 1:
@@ -343,6 +393,8 @@ class Job:
     def _cycle(self, right):
         self.dispatching = False
         head, data = self.log.head()
+        if self.resume_at and self.clock() < self.resume_at:
+            raise Deferred
         if right and right != head:
             self._abandon(right)
             return None, None
@@ -351,17 +403,17 @@ class Job:
         broker = PaperBroker(self.trade, self.binding.quotes, self.clock, data, head, self.s.transient,
                              scope=self.binding.scope)
         b = self._snapshot(broker, right)
-        result, b, books, now, allowed, age = self._decide(head, data, right, broker, b)
+        result, b, books, now, allowed, age, market, polled = self._decide(head, data, right, broker, b)
         j = replace(result.journal, sequence=head.sequence)
         if result.action in ("submit", "cancel"):
             require(right == head and not self.s.shadow, "dispatch_right")
-            self._send(head, broker, data, books, now, b)
+            self._send(head, broker, data, books, b)
             return None, None
         if (right and j.attempt == head.attempt and j.intent == head.intent) or _absent(head, data, b, broker):
             if not self._retire(j, data, b) and right:
                 self._abandon(right)
             return None, None
-        _evidence(data, broker, result, b, books, now, self.close)
+        _evidence(data, broker, result, b, books, market, polled, self.role, self.close)
         j = self._persist(head, j, before, data, result, b, books, now)
         if not j or (result.action == "write_attempt" and not self.s.shadow):
             return j, None
@@ -374,11 +426,13 @@ class Job:
         elif reserve:
             buy = j.intent.side == "buy" and j.attempt == "submit"
             try:
-                self.trade.room(6 if buy else 2, True)
+                self.trade.room(10 if buy else 2, True)
             except Deferred:
                 # Commit completed evidence so the next read need not refresh it again.
                 if self.log.changed(before, data, now):
-                    self.log.append(self.reconciled, data, now)
+                    written = self.log.append(self.reconciled, data, now)
+                    if written and self.cached:
+                        self.cached = written.sequence, self.cached[1]
                 raise
             self.pending = b
             if j.attempt == "submit":
@@ -403,7 +457,8 @@ class Job:
                     locked=j.locked, ended=j.ended, expensive=data["expensive"], notices=list(data["notices"]),
                     receipts=data.get("receipts", {}), permit=allowed, peer_seconds=age.total_seconds() if age is not None else None,
                     stopped=flat and (j.locked or not allowed), closing=j.closing, calendar=bool(self.close),
-                    **_summary(j, data, b, now))
+                    session_close=self.close and self.close.isoformat(), samples=data["samples"].get(self.role, {}),
+                    **summary(j, data, b, now))
 
     def tick(self):
         right = None
@@ -433,6 +488,10 @@ class Job:
         else:
             status = dict(state="review", review="contention", alarm="contention", flat=False)
         self.status = status
+        self.lost |= status.get("alarm") == "lost_supervision"
+        status.pop("call_starts", None)
+        status.update(lost_supervision=self.lost, confirmed=self.confirmed and stamp(self.confirmed),
+                      missing=self.missing and stamp(self.missing))
         status.update(at=stamp(self.clock()), ready=self.ready and stamp(self.ready), role=self.role,
                       broker_at=self.complete and stamp(self.complete), shadow=self.s.shadow, revision=self.s.revision,
                       token_expires=stamp(self.binding.refreshed_until))
@@ -448,27 +507,23 @@ class Job:
             pause(5 - self.clock().timestamp() % 5)
 
 
-def _summary(j, data, b, now):
-    trades = (dict(at=t["trade_done_at"], symbol=t["symbol"], side=row["terms"][1],
-                   quantity=t["quantity"], price=t["price"])
-              for row in data["orders"].values() for t in row["trades"])
-    good = not data["review"]
-    return dict(attempt_since=stamp(j.since) if j.attempt else None,
-                position_value=b.equity - data["account"]["cash"] if good else None,
-                today=b.equity - j.baseline if good and j.day == now.date() else None,
-                adjusted_equity=b.equity - data.get("net_flow", 0) if good else None,
-                last_trade=max(trades, key=lambda t: (t["at"], t["side"]), default=None))
-
-
 def _absent(j, data, b, broker):
     if j.attempt != "submit" or b.orders or b.terminal or j.broker_id:
         return False
     attempt = data["attempts"][tag(j.intent, data["attempts"])]
-    if attempt.get("id") or broker.read_at - j.since <= timedelta(seconds=60):
+    submitted = attempt.get("submit", {})
+    fast = (j.intent.side == "sell" and broker.read_at.time() >= time(15, 55)
+            and submitted.get("ack") and submitted.get("outcome") == "unknown")
+    delay = timedelta(seconds=10 if fast else 60)
+    if fast and (broker.review or b.reports or b.symbol != j.intent.symbol
+                 or not b.current or b.sellable != b.position or b.position != j.intent.shares):
+        return False
+    elapsed = broker.read_at - j.since
+    if attempt.get("id") or elapsed < delay or (not fast and elapsed == delay):
         return False
     # Measure from completion of the first list to the start of the second.
-    first = _at(attempt.setdefault("absent_at", stamp(broker.clock())))
-    return broker.read_at - first >= timedelta(seconds=60)
+    first = _at(attempt.setdefault("close_absent_at" if fast else "absent_at", stamp(broker.clock())))
+    return broker.read_at - first >= delay
 
 
 def _residual(j, data, b, manual, now):
@@ -503,7 +558,8 @@ def _flat(result, b, data):
     return result.state == "flat" and not (b.position or result.journal.attempt or b.orders or data["review"])
 
 
-def _evidence(data, broker, result, b, books, now, close):
+def _evidence(data, broker, result, b, books, market, polled, role, close):
+    now = market.now
     if result.state == "review":
         data["review"] = result.reason
     elif result.reason == "confirmed_flat" or not result.journal.attempt:
@@ -514,12 +570,15 @@ def _evidence(data, broker, result, b, books, now, close):
     if data.get("day") != day:
         data.update(day=day, receipts={}, samples={}, opening_account=data["account"])
     check = policy.latest_check(now)
-    if check and not broker.j.attempt:
+    if check and polled and not broker.j.attempt:
         offset = (now - check).total_seconds()
-        for seconds in (5, 60):
-            if seconds <= offset < seconds + 5:
-                data["samples"].setdefault(f"{check:%H%M}+{seconds}",
-                    dict(at=stamp(now), books=books, reason=result.reason))
+        samples = data["samples"].setdefault(role, {})
+        for seconds in (10, 60):
+            key = f"{check:%H%M}+{seconds}"
+            if seconds <= offset <= (60 if seconds == 10 else 65) and key not in samples:
+                action = result.reason if result.action == "write_attempt" else result.action
+                samples[key] = dict(at=stamp(now), polled=stamp(polled), through=stamp(market.through),
+                                    books=books, reason=result.reason, action=action, target=policy.signal(market, check))
     if close and _flat(result, b, data):
         for minutes in (0, 5):
             if now >= datetime.combine(now.date(), close, NY) + timedelta(minutes=minutes):
