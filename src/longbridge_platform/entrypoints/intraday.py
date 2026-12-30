@@ -14,6 +14,7 @@ from longbridge_platform.application.intraday_broker import (
     FUNDS, NY, EvidenceError, PaperBroker, _positions, _terms, cents, require, stamp, tag,
 )
 from longbridge_platform.application.intraday_calls import Calls, Deferred, Throttled
+from longbridge_platform.application.intraday_evidence import _absent, _evidence, _flat, _plan, _residual
 from longbridge_platform.application.intraday_journal import Journal, _at, adopt, risk, summary
 
 
@@ -279,6 +280,8 @@ class Job:
         return self.cached[1]
 
     def _snapshot(self, broker, right):
+        if self.resume_at and self.clock() < self.resume_at:
+            raise Deferred
         j = broker.j
         if right:
             self.trade.priority = True
@@ -310,17 +313,21 @@ class Job:
             return False
         return now >= due
 
+    def _prioritize(self, j, now, close):
+        """Choose the call allowance and say whether this read refreshes the history."""
+        if not j.attempt:
+            refresh = self._history_due(now, close)
+            self.trade.priority = "backlog" if refresh or self.trade.as_of else False
+            return refresh
+        self.status.update(attempt=j.attempt, flat=False, closing=j.closing, sequence=j.sequence,
+                           attempt_since=stamp(j.since), state="closing" if j.closing else "entering")
+        self.trade.priority = "sale" if j.intent.side == "sell" else True
+        return j.since.date() < now.date()
+
     def _read(self, broker, right):
         j, now = broker.j, self.clock()
         close = self.close or time(16)
-        refresh = self._history_due(now, close)
-        if j.attempt:
-            self.status.update(attempt=j.attempt, flat=False, closing=j.closing, sequence=j.sequence,
-                               attempt_since=stamp(j.since), state="closing" if j.closing else "entering")
-            refresh = j.since.date() < now.date()
-            self.trade.priority = "sale" if j.intent.side == "sell" else True
-        else:
-            self.trade.priority = "backlog" if refresh or self.trade.as_of else False
+        refresh = self._prioritize(j, now, close)
         start = self.trade.clock()
         try:
             if not self.trade.priority and start < self.next_read and self.cached and self.cached[0] == j.sequence:
@@ -393,8 +400,6 @@ class Job:
     def _cycle(self, right):
         self.dispatching = False
         head, data = self.log.head()
-        if self.resume_at and self.clock() < self.resume_at:
-            raise Deferred
         if right and right != head:
             self._abandon(right)
             return None, None
@@ -473,23 +478,26 @@ class Job:
                 if isinstance(exc, EvidenceError) and str(exc) == "stale_head":
                     right = None
                     continue
-                failure = exc.__cause__ or exc
-                if isinstance(failure, Deferred):
-                    status = self.status.copy()
-                    age = self._peer_age(self.read(self.peer), self.clock())
-                    status["peer_seconds"] = age.total_seconds() if age is not None else None
-                    status["permit"] = self._allowed(self.read("permit"), self.clock())
-                    break
-                cause = str(exc) if isinstance(exc, EvidenceError) else "unavailable"
-                if isinstance(failure, Throttled):
-                    cause = "throttled"
-                status = dict(state="review", review=cause, alarm=cause, flat=False)
+                status = self._failed(exc)
                 break
         else:
             status = dict(state="review", review="contention", alarm="contention", flat=False)
+        return self._publish(status)
+
+    def _failed(self, exc):
+        failure = exc.__cause__ or exc
+        if isinstance(failure, Deferred):
+            age = self._peer_age(self.read(self.peer), self.clock())
+            return dict(self.status, peer_seconds=age.total_seconds() if age is not None else None,
+                        permit=self._allowed(self.read("permit"), self.clock()))
+        cause = str(exc) if isinstance(exc, EvidenceError) else "unavailable"
+        if isinstance(failure, Throttled):
+            cause = "throttled"
+        return dict(state="review", review=cause, alarm=cause, flat=False)
+
+    def _publish(self, status):
         self.status = status
         self.lost |= status.get("alarm") == "lost_supervision"
-        status.pop("call_starts", None)
         status.update(lost_supervision=self.lost, confirmed=self.confirmed and stamp(self.confirmed),
                       missing=self.missing and stamp(self.missing))
         status.update(at=stamp(self.clock()), ready=self.ready and stamp(self.ready), role=self.role,
@@ -505,86 +513,6 @@ class Job:
             except Exception:
                 pass  # Publication failures surface as stale progress to the independent monitor.
             pause(5 - self.clock().timestamp() % 5)
-
-
-def _untouched(b, intent):
-    return (b.current and not b.reports and b.symbol == intent.symbol
-            and b.sellable == b.position == intent.shares)
-
-
-def _absent(j, data, b, broker):
-    if j.attempt != "submit" or b.orders or b.terminal or j.broker_id:
-        return False
-    attempt = data["attempts"][tag(j.intent, data["attempts"])]
-    sent = attempt.get("submit", {})
-    fast = (j.intent.side == "sell" and broker.read_at.time() >= time(15, 55)
-            and sent.get("ack") and sent.get("outcome") == "unknown")
-    delay = timedelta(seconds=10 if fast else 60)
-    if attempt.get("id") or broker.read_at - j.since <= delay or fast and (broker.review or not _untouched(b, j.intent)):
-        return False
-    # Measure from completion of the first list to the start of the second.
-    first = _at(attempt.setdefault("close_absent_at" if fast else "absent_at", stamp(broker.clock())))
-    return broker.read_at - first >= delay
-
-
-def _residual(j, data, b, manual, now):
-    if b.terminal and j.intent.side == "sell" and b.position:
-        if j.since.date() == now.date():
-            return j, b  # Let the policy consume this sale before reducing any residual.
-        manual = True
-    if manual:
-        j = adopt(replace(j, attempt=""), data, b, now)
-    if manual or (j.final and j.intent.side == "buy"):
-        b = replace(b, terminal=None, reports=())
-    return j, b
-
-
-def _plan(m, controls, j, b, data, **rights):
-    if not b.terminal or j.intent.side != "sell" or b.position == j.intent.shares - b.terminal.cumulative:
-        return policy.step(m, controls, j, b, **rights)
-    # Replay our proven terminal sale first. A manual sale cannot replenish
-    # today's attempts. Only resize a replacement already granted by policy.
-    remaining = j.intent.shares - b.terminal.cumulative
-    available = remaining if b.sellable == b.position else 0
-    prior = replace(b, position=remaining, sellable=available)
-    result = policy.step(m, controls, j, prior, **rights)
-    if result.action == "write_attempt":
-        sale = result.journal.intent._replace(shares=min(b.position, remaining))
-        reduced = adopt(result.journal, data, b, m.now)
-        return result._replace(journal=replace(reduced, intent=sale))
-    return result
-
-
-def _flat(result, b, data):
-    return result.state == "flat" and not (b.position or result.journal.attempt or b.orders or data["review"])
-
-
-def _sample(samples, result, books, market, polled, check):
-    key = f"{check:%H%M}+10"
-    if key not in samples and timedelta(seconds=10) <= market.now - check <= timedelta(seconds=60):
-        samples[key] = dict(at=stamp(market.now), polled=stamp(polled), through=stamp(market.through),
-            books=books, reason=result.reason, target=policy.signal(market, check),
-            action=result.reason if result.action == "write_attempt" else result.action)
-
-
-def _evidence(data, broker, result, b, books, market, polled, role, close):
-    now = market.now
-    if result.state == "review":
-        data["review"] = result.reason
-    elif result.reason == "confirmed_flat" or not result.journal.attempt:
-        data["review"] = broker.review
-    elif result.alarm == "attempt_timeout":
-        data["review"] = result.alarm
-    day = str(now.date())
-    if data.get("day") != day:
-        data.update(day=day, receipts={}, samples={}, opening_account=data["account"])
-    check = policy.latest_check(now)
-    if check and polled and not broker.j.attempt:
-        _sample(data["samples"].setdefault(role, {}), result, books, market, polled, check)
-    if close and _flat(result, b, data):
-        for minutes in (0, 5):
-            if now >= datetime.combine(now.date(), close, NY) + timedelta(minutes=minutes):
-                data["receipts"].setdefault(f"close+{minutes}", stamp(now))
 
 
 def _reference(intent, books, now, settings):
