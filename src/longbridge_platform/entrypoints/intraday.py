@@ -193,6 +193,24 @@ class Job:
         empty = Market(start, time(16), {}, start.replace(hour=0, minute=0), 0, (), {})
         return self.market or empty, None
 
+    def _mark(self, broker, b, quotes, trades, now):
+        """Value the account and note whether its fund is halted."""
+        trade = trades.get(f"{b.symbol}.US")
+        halted = trade and trade.trade_status in (sdk.TradeStatus.Halted, sdk.TradeStatus.Suspend, sdk.TradeStatus.Fuse)
+        return replace(b, equity=broker.mark(b, quotes.get(b.symbol), trade, now, self.s), halted=bool(halted))
+
+    def _confirm(self, j, controls, market, polled, peer):
+        """Allow a purchase only in the window of a check; close when a check was never confirmed."""
+        now, check = market.now, policy.latest_check(market.now)
+        if not check or market.through < check:
+            polled = None
+        window = timedelta(seconds=self.s.window)
+        fresh = polled is not None and now - check <= window and self._fresh(peer, now)
+        controls = replace(controls, live_quotes=controls.live_quotes and fresh, confirmed_check=self.confirmed)
+        if check and self.confirmed != check and j.entry and now - check >= window:
+            j = replace(j, closing=True)
+        return j, controls, polled
+
     def _decide(self, j, data, right, broker, b):
         if not self.close:
             self.close = _calendar(self.binding.quotes, self.day)
@@ -208,22 +226,12 @@ class Job:
         require(now.date() == self.day, "session_changed")
         age, allowed = self._peer_age(peer, now), self._allowed(permit, now)
         quotes = _quotes(books, now, self.s)
-        trade = trades.get(f"{b.symbol}.US")
-        halted = trade and trade.trade_status in (sdk.TradeStatus.Halted, sdk.TradeStatus.Suspend, sdk.TradeStatus.Fuse)
-        equity = broker.mark(b, quotes.get(b.symbol), trade, now, self.s)
-        b = replace(b, equity=equity, halted=bool(halted))
+        b = self._mark(broker, b, quotes, trades, now)
         data["review"] = broker.review
         j, b, controls = risk(replace(j, review=False), data, b, now, self.s, allowed, bool(self.close), broker.observed)
         self.reconciled = j
         m = replace(market, now=now, close=self.close or time(16), quotes=quotes)
-        check = policy.latest_check(now)
-        if not check or m.through < check:
-            polled = None
-        window = timedelta(seconds=self.s.window)
-        fresh = polled is not None and now - check <= window and self._fresh(peer, now)
-        controls = replace(controls, live_quotes=controls.live_quotes and fresh, confirmed_check=self.confirmed)
-        if check and self.confirmed != check and j.entry and now - check >= window:
-            j = replace(j, closing=True)
+        j, controls, polled = self._confirm(j, controls, m, polled, peer)
         result = _plan(m, controls, j, b, data, backup=self.backup, peer_age=age, just_written=right)
         if broker.review == "history_pending" and result.action == "wait" and not result.journal.closing:
             raise Deferred
@@ -232,6 +240,22 @@ class Job:
     def _stalled(self, j, checked):
         now = self.clock()
         return now - checked > timedelta(seconds=3) or j.attempt == "submit" and now - j.since > timedelta(seconds=30)
+
+    def _sellable(self, j, data, b):
+        """Read the shares again; a position that is already smaller is not sold."""
+        intent = j.intent
+        qty, free = _positions(self.trade, data["notices"]).get(intent.symbol + ".US", (0, 0))
+        if qty < intent.shares:
+            if not self._retire(j, data, replace(b, position=qty, symbol=b.symbol if qty else None)):
+                self._abandon(j)
+            return False
+        require(free >= intent.shares, "unavailable_shares")
+        require(self.clock().date() == self.day and self.clock().time() < self.close, "session_changed")
+        return True
+
+    def _buyable(self, intent, peer, permit, now):
+        return (self._fresh(peer, now) and self._allowed(permit, now)
+                and now - intent.check <= timedelta(seconds=self.s.window))
 
     def _send(self, j, broker, data, books, b):
         intent = j.intent
@@ -242,20 +266,12 @@ class Job:
         self.trade.room(6 if buy else 2 if intent.side == "sell" else 1, True)
         checked = self.clock()
         require(not self.log.store.exists(self.log.path(j.sequence + 1)), "stale_head")
-        if intent.side == "sell":
-            qty, free = _positions(self.trade, data["notices"]).get(intent.symbol + ".US", (0, 0))
-            if qty < intent.shares:
-                if not self._retire(j, data, replace(b, position=qty, symbol=b.symbol if qty else None)):
-                    self._abandon(j)
-                return
-            require(free >= intent.shares, "unavailable_shares")
-            require(self.clock().date() == self.day and self.clock().time() < self.close, "session_changed")
+        if intent.side == "sell" and not self._sellable(j, data, b):
+            return
         if buy:
             peer, permit = self.read(self.peer), self.read("permit")
         now = self.clock()
-        if self._stalled(j, checked) or buy and (
-                not self._fresh(peer, now) or not self._allowed(permit, now)
-                or now - intent.check > timedelta(seconds=self.s.window)):
+        if self._stalled(j, checked) or buy and not self._buyable(intent, peer, permit, now):
             self._abandon(j)
             return
         self.dispatching = True
@@ -344,9 +360,13 @@ class Job:
             self.complete = self.clock()
             if not broker.manual and not j.attempt:
                 self.cached = j.sequence, b
-        interval = 20 if not j.entry and not self.s.shadow else 15
-        self.next_read = start + (5 if time(15, 55) <= now.time() < time(15, 58, 15) else interval)
+        self.next_read = start + self._interval(j, now)
         return b
+
+    def _interval(self, j, now):
+        if time(15, 55) <= now.time() < time(15, 58, 15):
+            return 5
+        return 20 if not j.entry and not self.s.shadow else 15
 
     def _resume(self, broker, now, refresh):
         j = broker.j
