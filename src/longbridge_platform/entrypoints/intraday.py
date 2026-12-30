@@ -558,6 +558,14 @@ def _flat(result, b, data):
     return result.state == "flat" and not (b.position or result.journal.attempt or b.orders or data["review"])
 
 
+def _sample(samples, result, books, market, polled, check):
+    key = f"{check:%H%M}+10"
+    if key not in samples and timedelta(seconds=10) <= market.now - check <= timedelta(seconds=60):
+        samples[key] = dict(at=stamp(market.now), polled=stamp(polled), through=stamp(market.through),
+            books=books, reason=result.reason, target=policy.signal(market, check),
+            action=result.reason if result.action == "write_attempt" else result.action)
+
+
 def _evidence(data, broker, result, b, books, market, polled, role, close):
     now = market.now
     if result.state == "review":
@@ -571,14 +579,7 @@ def _evidence(data, broker, result, b, books, market, polled, role, close):
         data.update(day=day, receipts={}, samples={}, opening_account=data["account"])
     check = policy.latest_check(now)
     if check and polled and not broker.j.attempt:
-        offset = (now - check).total_seconds()
-        samples = data["samples"].setdefault(role, {})
-        for seconds in (10, 60):
-            key = f"{check:%H%M}+{seconds}"
-            if seconds <= offset <= (60 if seconds == 10 else 65) and key not in samples:
-                action = result.reason if result.action == "write_attempt" else result.action
-                samples[key] = dict(at=stamp(now), polled=stamp(polled), through=stamp(market.through),
-                                    books=books, reason=result.reason, action=action, target=policy.signal(market, check))
+        _sample(data["samples"].setdefault(role, {}), result, books, market, polled, check)
     if close and _flat(result, b, data):
         for minutes in (0, 5):
             if now >= datetime.combine(now.date(), close, NY) + timedelta(minutes=minutes):
