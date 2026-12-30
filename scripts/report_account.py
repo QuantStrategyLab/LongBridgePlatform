@@ -35,7 +35,9 @@ def read(cfg):
     real = "client_id" in cfg.adapter
     client = _readonly(cfg) if real else trade(cfg.login)[0]
     started = job.now()
-    facts = project_cycle_history_balances(client.account_balance())
+    # The simulator converts at a fixed rate of its own, so ask it for the currency of the account.
+    balance = client.account_balance() if real else client.account_balance(currency=cfg.adapter["currency"])
+    facts = project_cycle_history_balances(balance)
     holdings = project_cycle_stock_positions(client.stock_positions())
     if facts is None or holdings is None:
         raise ValueError("balances")
