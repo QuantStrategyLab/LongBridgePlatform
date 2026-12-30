@@ -348,7 +348,8 @@ class Job:
             return None, None
         before = deepcopy(data)
         self.log.remember(data)
-        broker = PaperBroker(self.trade, self.binding.quotes, self.clock, data, head, self.s.transient)
+        broker = PaperBroker(self.trade, self.binding.quotes, self.clock, data, head, self.s.transient,
+                             scope=self.binding.scope)
         b = self._snapshot(broker, right)
         result, b, books, now, allowed, age = self._decide(head, data, right, broker, b)
         j = replace(result.journal, sequence=head.sequence)

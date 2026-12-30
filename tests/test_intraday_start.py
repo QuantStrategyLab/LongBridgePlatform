@@ -4,12 +4,13 @@ import base64
 import json
 import sys
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace as Row
 
 import pytest
 from longport import openapi as sdk
 
+from longbridge_platform.application.intraday_broker import _cash
 from longbridge_platform.application.intraday_calls import Calls
 from longbridge_platform.application.intraday_feed import Feed
 from longbridge_platform.entrypoints import intraday
@@ -130,7 +131,10 @@ def run(monkeypatch, role):
 
 def test_launcher_shadow_both_roles_and_seed_once(protected, monkeypatch):
     r = protected
+    usd = Row(currency="USD", available_cash=42, frozen_cash=58, settling_cash=150, withdraw_cash=-50)
+    monkeypatch.setattr(r, "account_balance", lambda currency: [Row(cash_infos=[usd])])
     run(monkeypatch, "provision")
+    assert r.data["opening"] == 10000
     with pytest.raises(SystemExit):
         run(monkeypatch, "provision")
     jobs = []
@@ -148,9 +152,48 @@ def test_launcher_shadow_both_roles_and_seed_once(protected, monkeypatch):
     assert [job.role for job in jobs] == ["primary", "exit"]
     r.at(10, 0, 5)
     assert jobs[0].tick()["reason"] == "buy"
+    assert r.data["account"]["settled"] == 4200
+    assert r.data["account"]["settlement"] == "paper_t1"
     r.at(16, 5)
     assert jobs[1].tick()["flat"]
     assert not r.sends and not r.cancels
+
+
+@pytest.mark.parametrize("withdraw,settling,expected", [(30, -5, 3000), (40, 12, 2800), (-10, 60, -2000)])
+def test_live_cash_keeps_both_broker_limits(withdraw, settling, expected):
+    usd = Row(currency="USD", available_cash=40, frozen_cash=5, settling_cash=settling, withdraw_cash=withdraw)
+    trade = Row(account_balance=lambda currency: [Row(cash_infos=[usd])])
+    account = _cash(trade, {}, scope="LIVE")
+    assert account["cash"] == 4500 and account["settled"] == expected
+    assert account["settlement"] == "broker"
+
+
+@pytest.mark.parametrize("previous,today", [
+    (date(2026, 3, 6), date(2026, 3, 9)),  # DST weekend
+    (date(2026, 4, 2), date(2026, 4, 6)),  # Good Friday
+])
+def test_provision_checks_previous_session_and_today(protected, monkeypatch, previous, today):
+    r = protected
+    r.now = datetime.combine(previous, START.time(), START.tzinfo)
+    order = r.order(sdk.OrderSide.Sell, 1)
+    r.now = datetime.combine(today, START.time(), START.tzinfo)
+
+    def calendar(market, start, end):
+        if start == end:
+            return Row(trading_days=[today], half_trading_days=[])
+        assert start <= previous <= end < today
+        return Row(trading_days=[previous], half_trading_days=[])
+
+    monkeypatch.setattr(r, "trading_days", calendar)
+    with pytest.raises(ValueError, match="active_account"):
+        launch.provision(r.settings, r.binding, r)
+    order.status, order.executed_quantity = sdk.OrderStatus.Filled, 1
+    with monkeypatch.context() as m:
+        m.setattr(order, "submitted_at", r.now)
+        m.setattr(r, "today_orders", lambda: [])
+        with pytest.raises(ValueError, match="active_account"):
+            launch.provision(r.settings, r.binding, r)
+    launch.provision(r.settings, r.binding, r)
 
 
 @pytest.mark.parametrize("error", ["scope", "reference", "expiry", "account", "role", "held", "working", "sdk"])

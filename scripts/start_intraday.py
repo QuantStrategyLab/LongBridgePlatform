@@ -46,14 +46,19 @@ def provision(settings, binding, store):
     trade, notices = job.trade, {}
     now = now_et()
     since = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    history = _read_collection(trade, "history_orders", start_at=since - timedelta(days=1), end_at=now)
+    day = since.date()
+    prior = binding.quotes.trading_days(sdk.Market.US, day - timedelta(days=28), day - timedelta(days=1))
+    previous = max(set(prior.trading_days) | set(prior.half_trading_days), default=None)
+    require(previous and previous < day, "calendar_unavailable")
+    start = datetime.combine(previous, since.time(), NY)
+    history = _read_collection(trade, "history_orders", start_at=start, end_at=now)
+    require(len(history) < 1000, "history_incomplete")
     require(all(_normalize_order(o)["status"] in TERMINAL and o.submitted_at.astimezone(NY) < since
                 for o in history), "active_account")
     require(not _read_collection(trade, "today_orders") and not _read_collection(trade, "today_executions"),
             "active_account")
     require(not _positions(trade, notices) and not notices, "holdings")
-    account = _cash(trade, notices)
-    require(not account["frozen"] and not account["settling"], "pending_cash")
+    account = _cash(trade, notices, scope=binding.scope)
     require(not _read_collection(trade, "cash_flow", start_at=since, end_at=now, page=1, size=100), "cash_activity")
     require(job.log.seed(since, account["cash"]), "already_seeded")
 

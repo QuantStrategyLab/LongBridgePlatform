@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
+from math import ceil
 from zoneinfo import ZoneInfo
 
 from longport import openapi as sdk
@@ -68,7 +69,7 @@ def _detail(order, trades, fee=None):
     terms = [order.symbol, side, quantity, _name(order.order_type), price,
              _name(order.time_in_force), _name(order.outside_rth)]
     charge = getattr(order, "charge_detail", None)
-    if charge and charge.currency == "USD":
+    if charge and charge.currency == "USD" and charge.total_amount is not None:
         fee = cents(charge.total_amount)
     cumulative = whole(order.executed_quantity)
     require(0 <= cumulative <= quantity and quantity > 0, "order_quantity")
@@ -156,7 +157,7 @@ def _flows(trade, since):
     raise ValueError("cash_flow_incomplete")
 
 
-def _cash(trade, notices):
+def _cash(trade, notices, *, scope):
     balance, = trade.account_balance(currency="USD")
     infos = recon._normalize_cash(balance)["cash_infos"]
     usd, = [info for info in infos if info["currency"] == "USD"]
@@ -164,8 +165,19 @@ def _cash(trade, notices):
     if len(infos) > 1:
         notices["other_currency"] = True
     available, frozen, settling = (cents(usd[key + "_cash"]) for key in ("available", "frozen", "settling"))
-    settled = min(cents(native.withdraw_cash), available - max(0, settling))
-    return dict(cash=available + frozen, frozen=frozen, settling=settling, settled=settled)
+    # PAPER has no spendable proof until the fills have been reconciled.
+    paper = scope == "PAPER"
+    settled = 0 if paper else min(cents(native.withdraw_cash), available - max(0, settling))
+    return dict(cash=available + frozen, frozen=frozen, settling=settling, settled=settled,
+                settlement="paper_t1" if paper else "broker")
+
+
+def _sale_proceeds(row, day):
+    trades = [t for t in row["trades"] if t["trade_done_at"][:10] == day]
+    if len(trades) == len(row["trades"]):
+        return max(0, row["value"] - (row["fee"] or 0))
+    # An order-level fee cannot be attributed to one day of a multi-day sale.
+    return round(sum(Decimal(t["price"]) * whole(t["quantity"]) for t in trades) * 100)
 
 
 def _positions(trade, notices):
@@ -201,8 +213,9 @@ def _match(key, order, attempts):
 class PaperBroker:
     """The ledger is a private working copy of the account head for this read."""
 
-    def __init__(self, trade, quotes, clock, ledger, journal, transient=()):
+    def __init__(self, trade, quotes, clock, ledger, journal, transient=(), *, scope):
         self.trade, self.clock, self.data, self.j = trade, clock, ledger, journal
+        self.scope = scope
         self.quotes, self.transient = quotes, transient
         self.review = ""
         self.manual = False
@@ -213,8 +226,11 @@ class PaperBroker:
         read = recon._read_collection
         today, fills = read(self.trade, "today_orders"), read(self.trade, "today_executions")
         self.read_at = self.trade.as_of
+        # Fills carry no side. Reserve every fill in other securities: one of them can be a sale.
+        self.other = sum(ceil(Decimal(str(f.price)) * Decimal(str(f.quantity)) * 100)
+                         for f in fills if f.symbol not in FUNDS)
         try:
-            account = _cash(self.trade, self.data["notices"])
+            account = _cash(self.trade, self.data["notices"], scope=self.scope)
         except (Deferred, Throttled):
             raise
         except Exception:
@@ -235,7 +251,10 @@ class PaperBroker:
     def _refresh(self, refresh, account, fills, today):
         previous = self.data["orders"]
         known = {t["trade_id"] for row in previous.values() for t in row["trades"]}
-        return (refresh or account != self.data.get("account")
+        prior = self.data.get("account", {})
+        if self.scope == "PAPER":
+            prior = dict(prior, settled=0)  # Compare broker reads before applying today's sales.
+        return (refresh or account != prior
                 or any(f.trade_id not in known for f in fills)
                 or any(o.order_id not in previous and not (o.remark or "").startswith("id") for o in today))
 
@@ -317,6 +336,10 @@ class PaperBroker:
         require({s: n for s, n in net.items() if n} == actual, "position_mismatch")
         if account["cash"] is None:
             return
+        if self.scope == "PAPER":
+            day = stamp(now)[:10]
+            pending = sum(_sale_proceeds(r, day) for r in orders.values() if r["terms"][1] == "sell")
+            account["settled"] = max(0, account["cash"] - account["frozen"] - pending - self.other)
         try:
             self._cash_gap(account, since, now, delta)
         except (Deferred, Throttled):
