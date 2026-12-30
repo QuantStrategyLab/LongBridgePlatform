@@ -129,7 +129,7 @@ def test_shadow_roll_deposit_and_budget_without_stop(rig, monkeypatch):
     first = rig.launch()
     assert first["at"] == at.isoformat() and first["reason"] == "shadow"
     assert first["intended"]["symbol"] == rig.j.head().intended.symbol
-    assert len(rig.times) == 9 and rig.times[8] - rig.times[0] >= 30
+    assert len(rig.times) == 13 and rig.times[8] - rig.times[0] >= 30
     assert timedelta(seconds=30) <= rig.now - at < timedelta(minutes=2)
     assert not rig.j.head().attempts and "example-history" in rig.secrets
     rig.flows = [movement("deposit", 30, rig.now)]
