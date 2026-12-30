@@ -1,8 +1,12 @@
 """All unit tests use injected transports, including during collection."""
 import socket
+import sys
+from pathlib import Path
 
 import pytest
 
+# CI installs the kit without its tests, but checks out the same commit here: the portfolio tests need its helpers.
+sys.path.append(str(Path(__file__).resolve().parents[1] / "external/QuantPlatformKit/tests"))
 
 _network = pytest.MonkeyPatch()
 for _key, _value in {
