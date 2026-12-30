@@ -29,8 +29,15 @@ selects the simulator.
 ## Entry and exit controls
 
 The image runs `python -m scripts.start_intraday` with role `provision`,
-`primary` or `exit_only`. Provisioning checks for holdings, pending cash
-and recent activity before seeding the journal. Both roles read
+`primary` or `exit_only`. Provisioning checks orders from the previous
+US trading session through today. It requires a flat account, no open
+orders and no orders, executions or cash flows today.
+
+The journal records `account.settlement` as `paper_t1`. PAPER buys can use
+available cash less today's net sale proceeds, including manual sales.
+An unknown fee reserves the gross proceeds. A fill today in any other
+security reserves its full value, bought or sold. Frozen cash counts toward
+equity only. Both roles read
 `<root>/control/<account-id>/permit.json`. A pause survives deployment.
 Keep both schedules running for exits. Monitor progress (`at`) separately
 from the last broker read (`broker_at`).

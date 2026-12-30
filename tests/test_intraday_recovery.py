@@ -1,5 +1,6 @@
 """Additional failure boundaries for the shared PAPER replay fixture."""
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -35,6 +36,7 @@ def test_cash_outage_does_not_block_reduction(monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(r, "account_balance", unavailable)
         assert r.exit.tick()["review"] == "cash_unavailable"
+        assert r.data["account"]["settled"] == 0
         assert r.working and r.head.closing
         r.fill()
         assert not r.primary.tick()["flat"]
@@ -81,6 +83,58 @@ def test_proven_same_day_credit_not_usable_and_unsettled_sale_excluded():
     r.buy()
     r.order(sdk.OrderSide.Sell, r.position)
     r.fill()
+    r.settled = r.cash  # Even if the broker would allow immediate reuse.
     r.primary.tick()
     r.at(10, 30)
     assert r.primary.tick()["reason"] == "zero_size"
+    assert not r.working
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_partial_manual_sale_reserves_net_or_gross(known):
+    r = Rig()
+    r.at(10, 0)
+    r.order(sdk.OrderSide.Buy, 6)
+    r.fill()
+    sale = r.order(sdk.OrderSide.Sell, 6)
+    r.fee = Decimal("0.03")
+    r.fill(2)
+    sale.status = sdk.OrderStatus.Canceled
+    if not known:
+        sale.charge_detail.total_amount = None
+    r.settled = r.cash
+    r.primary.tick()
+    assert r.data["account"]["settled"] == (4000 if known else 3997)
+    assert r.data["review"] == ("" if known else "missing_fee")
+
+
+def test_fills_in_other_securities_are_not_spendable_today():
+    r = Rig()
+    r.at(9, 59)
+    for side in (sdk.OrderSide.Buy, sdk.OrderSide.Sell):
+        order = r.order(side, 2)
+        order.symbol = "OTHER.US"
+        r.fill()
+        r.fills[-1].symbol = order.symbol
+    value = round(sum(f.price * f.quantity for f in r.fills) * 100)
+    assert r.primary.tick()["flat"] and value > 0
+    assert r.data["account"]["settled"] == r.cash - value
+    r.next_day()
+    r.primary.tick()
+    assert r.data["account"]["settled"] == r.cash
+
+
+@pytest.mark.parametrize("sale,session", [
+    (date(2026, 3, 6), date(2026, 3, 9)),
+    (date(2026, 4, 2), date(2026, 4, 6)),
+])
+def test_sale_released_on_next_session_despite_stale_broker(sale, session):
+    r = Rig()
+    r.next_day((sale - r.now.date()).days)
+    r.buy()
+    r.close()
+    assert r.data["account"]["settled"] == 0
+    r.next_day((session - sale).days)
+    r.settled = 0
+    assert r.primary.tick()["flat"]
+    assert r.data["account"]["settled"] == r.cash
