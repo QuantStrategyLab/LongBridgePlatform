@@ -507,19 +507,20 @@ class Job:
             pause(5 - self.clock().timestamp() % 5)
 
 
+def _untouched(b, intent):
+    return (b.current and not b.reports and b.symbol == intent.symbol
+            and b.sellable == b.position == intent.shares)
+
+
 def _absent(j, data, b, broker):
     if j.attempt != "submit" or b.orders or b.terminal or j.broker_id:
         return False
     attempt = data["attempts"][tag(j.intent, data["attempts"])]
-    submitted = attempt.get("submit", {})
+    sent = attempt.get("submit", {})
     fast = (j.intent.side == "sell" and broker.read_at.time() >= time(15, 55)
-            and submitted.get("ack") and submitted.get("outcome") == "unknown")
+            and sent.get("ack") and sent.get("outcome") == "unknown")
     delay = timedelta(seconds=10 if fast else 60)
-    if fast and (broker.review or b.reports or b.symbol != j.intent.symbol
-                 or not b.current or b.sellable != b.position or b.position != j.intent.shares):
-        return False
-    elapsed = broker.read_at - j.since
-    if attempt.get("id") or elapsed < delay or (not fast and elapsed == delay):
+    if attempt.get("id") or broker.read_at - j.since <= delay or fast and (broker.review or not _untouched(b, j.intent)):
         return False
     # Measure from completion of the first list to the start of the second.
     first = _at(attempt.setdefault("close_absent_at" if fast else "absent_at", stamp(broker.clock())))
