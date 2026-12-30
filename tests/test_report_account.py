@@ -44,11 +44,14 @@ def test_real_account_uses_the_read_only_login(monkeypatch):
 
 
 def test_simulated_account_reports_no_movements(monkeypatch):
-    client = Row(account_balance=lambda: [Row(currency="USD", net_assets=D(10), total_cash=D(10), cash_infos=[cash(10)])],
+    rate = dict(USD=1, HKD=7)
+    client = Row(account_balance=lambda currency="HKD": [Row(currency=currency, net_assets=D(10 * rate[currency]),
+                                                             total_cash=D(10 * rate[currency]), cash_infos=[cash(10)])],
                  stock_positions=lambda: Row(channels=[]))
     monkeypatch.setattr(report_account, "trade", lambda login: (client, None))
     cfg = Row(login="paper", target="paper", scope="PAPER", binding=BINDING, adapter=dict(currency="USD"))
     reading = report_account.read(cfg)
+    assert reading.facts["broker_reported_balances"] == [dict(currency="USD", net_assets="10", total_cash="10")]
     assert reading.facts["cash"][0]["available_cash"] == "10" and reading.facts["broker_reported_positions"] == []
     assert reading.movements() is None
     client.stock_positions = lambda: Row(channels=None)

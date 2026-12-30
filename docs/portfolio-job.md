@@ -34,4 +34,6 @@ and schedules it. The format is in the portfolio job page of the kit.
   The client renews that token, so the job needs to read and write the object.
 - The simulated account has no read-only login: `login` is `paper` and
   `adapter` is `{"currency": "USD"}`. It reports no deposits or withdrawals.
+  Its balance is read in that currency, because the simulator converts at a
+  fixed rate of its own.
 - `currency` is used when a period has no deposit or withdrawal.
