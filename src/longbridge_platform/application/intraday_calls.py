@@ -23,7 +23,8 @@ class Calls:
         self.as_of = None
 
     def room(self, count, priority=False):
-        limit = 12 if priority == "backlog" else 14 if priority else 8
+        # A sale can follow eight reads and needs two calls to send and five to reconcile.
+        limit = {False: 8, "backlog": 12, True: 14, "sale": 15}[priority]
         now = self.clock()
         while self.times and now - self.times[0] >= self.period:
             self.times.popleft()
@@ -38,8 +39,8 @@ class Calls:
         # Only closed history and terminal detail survive quota deferral.
         key = method, args, tuple(kwargs.items())
         if key not in self.pages:
-            self.pages[key] = self.clock(), getattr(self, method)(*args, **kwargs)
-        return self.pages[key][1]
+            self.pages[key] = getattr(self, method)(*args, **kwargs)
+        return self.pages[key]
 
     def __getattr__(self, name):
         method = getattr(self.context, name)

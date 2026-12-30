@@ -224,7 +224,12 @@ class PaperBroker:
     def snapshot(self, since, ids, refresh=True):
         now = self.clock()
         read = recon._read_collection
-        today, fills = read(self.trade, "today_orders"), read(self.trade, "today_executions")
+        try:
+            today = read(self.trade, "today_orders")
+            fills = read(self.trade, "today_executions")
+        except recon.LongBridgeReconciliationReadError as exc:
+            raise EvidenceError("today_unavailable") from (exc.__cause__ or exc)
+        require(self.clock() - now <= timedelta(seconds=5), "today_slow")
         self.read_at = self.trade.as_of
         # Fills carry no side. Reserve every fill in other securities: one of them can be a sale.
         self.other = sum(ceil(Decimal(str(f.price)) * Decimal(str(f.quantity)) * 100)
@@ -239,7 +244,10 @@ class PaperBroker:
         account["positions"] = _positions(self.trade, self.data["notices"])
         symbol = next(iter(account["positions"]), None)
         qty, free = account["positions"].get(symbol, (0, 0))
-        self.refresh = self._refresh(refresh, account, fills, today)
+        # Today's lists plus terminal detail cover an outstanding Day order.
+        # Re-reading history on every own fill exhausts the shared call budget.
+        pending = self.j.attempt and self.j.since.date() == now.date()
+        self.refresh = refresh if pending else self._refresh(refresh, account, fills, today)
         if self.refresh and not self.trade.priority:
             self.trade.priority = "backlog"
         orders = _history(self.trade, since, now, ids, self.data, self.refresh, today, fills)
@@ -395,7 +403,7 @@ class PaperBroker:
                 sdk.OrderSide.Buy if side == "buy" else sdk.OrderSide.Sell, Decimal(qty),
                 sdk.TimeInForceType.Day, submitted_price=Decimal(limit) / 100 if limit else None,
                 outside_rth=sdk.OutsideRTH.RTHOnly, remark=tag(intent, self.data["attempts"]))
-            return policy.Outcome("accepted", result.order_id)
+            return policy.Outcome("accepted", result.order_id) if result.order_id else policy.Outcome("unknown")
         except (Deferred, Throttled):
             raise
         except Exception:

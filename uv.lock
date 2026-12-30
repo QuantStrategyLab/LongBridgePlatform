@@ -824,7 +824,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'test'" },
     { name = "pytz" },
     { name = "quant-platform-kit", git = "https://github.com/QuantStrategyLab/QuantPlatformKit.git?rev=86a9e795287aabae5c4b095fa8b281f94108ff2a" },
-    { name = "quant-research", git = "https://github.com/QuantStrategyLab/QuantResearch.git?rev=4efb978e9392d814db8c091c87e90a34a3953697" },
+    { name = "quant-research", git = "https://github.com/QuantStrategyLab/QuantResearch.git?rev=326396c86d3a867e3d4b3c0f53f4338fe259651d" },
     { name = "quant-strategies", git = "https://github.com/QuantStrategyLab/QuantStrategies.git?rev=67ff52e6886a3a08260499212c1c2b38aab3e6e8" },
     { name = "requests" },
     { name = "ruff", marker = "extra == 'test'" },
@@ -1483,7 +1483,7 @@ source = { git = "https://github.com/QuantStrategyLab/QuantPlatformKit.git?rev=8
 [[package]]
 name = "quant-research"
 version = "0.1.4"
-source = { git = "https://github.com/QuantStrategyLab/QuantResearch.git?rev=4efb978e9392d814db8c091c87e90a34a3953697#4efb978e9392d814db8c091c87e90a34a3953697" }
+source = { git = "https://github.com/QuantStrategyLab/QuantResearch.git?rev=326396c86d3a867e3d4b3c0f53f4338fe259651d#326396c86d3a867e3d4b3c0f53f4338fe259651d" }
 dependencies = [
     { name = "exchange-calendars" },
     { name = "google-cloud-storage" },

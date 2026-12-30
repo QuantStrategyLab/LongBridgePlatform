@@ -9,6 +9,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from google.cloud import storage
+from quant_research.research.intraday_engine import CHECKS
 
 NY = ZoneInfo("America/New_York")
 ROLES = ("primary", "exit")
@@ -64,9 +65,19 @@ def completed(row, role, revision, now):
     require(row["revision"] == revision and row["role"] == role and row["shadow"] is True, "peer")
     require(row["calendar"] is True and row["flat"] is True and row["review"] == row["attempt"] == "", "flat")
     ready, end = local(row["ready"]), local(row["at"])
-    close = ready.replace(hour=16, minute=0, second=0, microsecond=0)
+    close = datetime.combine(ready.date(), time.fromisoformat(row["session_close"]), NY)
+    require(close.time() == time(16) and row["lost_supervision"] is False
+            and row.get("alarm") != "lost_supervision", "supervision")
     require(ready.weekday() < 5 and ready.time() <= time(9, 25) and ready.date() == end.date(), "start")
-    require(timedelta() <= end - local(row["broker_at"]) <= timedelta(seconds=45), "broker")
+    require(timedelta() <= end - local(row["broker_at"]) <= timedelta(seconds=120), "broker")
+    if role == "primary":
+        for slot in CHECKS:
+            check = datetime.combine(ready.date(), slot, NY)
+            sample = row["samples"][f"{slot:%H%M}+10"]
+            poll, at = local(sample["polled"]), local(sample["at"])
+            require(check + timedelta(seconds=10) <= poll <= at <= check + timedelta(seconds=60)
+                    and check <= local(sample["through"]) <= poll and sample["action"]
+                    and sample["target"] in (None, "TQQQ", "SQQQ"), "decision")
     for delay in (0, 5):
         stamp = local(row["receipts"][f"close+{delay}"])
         require(close + timedelta(minutes=delay) <= stamp <= end <= now, "receipt")
@@ -84,6 +95,9 @@ def shadow_proof(blob, root, account, revision, now):
         saved = read(blob(f"{root}/watch/{account}/{revision}.json"))
         days = {completed(saved[r], r, revision, now) for r in ROLES}
         require(len(days) == 1, "session")
+        for row in latest.values():
+            if row.get("lost_supervision") or row.get("alarm") == "lost_supervision":
+                require(local(row["at"]).date() not in days, "supervision")
 
 
 def schedule(env, item, action, job):

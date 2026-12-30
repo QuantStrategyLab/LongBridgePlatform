@@ -11,7 +11,7 @@ from longport import openapi as sdk
 from longbridge_platform.application.intraday_calls import Calls
 from longbridge_platform.application.intraday_journal import Journal
 from longbridge_platform.entrypoints.intraday import stamp
-from test_intraday_paper import START, Rig
+from test_intraday_paper import START, Rig, held
 
 
 def advance(r, seconds):
@@ -20,10 +20,10 @@ def advance(r, seconds):
 
 def jobs(r):
     r.now = START
+    r.objects = {}
     r.start()
     for job in (r.primary, r.exit):
         job.trade = Calls(r, clock=lambda: r.now.timestamp(), pause=lambda n: advance(r, n))
-    r.objects = {}
     r.primary.log.seed(START, r.cash)
     r.permit()
 
@@ -59,7 +59,7 @@ def schedule(r):
         busy = at.time() < time(9, 26) or at.time() >= time(15, 54)
         busy |= time(9, 58) <= at.time() < time(10, 4) or time(11, 3) <= at.time() < time(11, 9)
         busy |= time(11, 28) <= at.time() < time(11, 34)
-        if busy or t % 600 == 0 or r.working or r.head.attempt:
+        if busy or t % 600 == 0 or t % 1800 == 610 or r.working or r.head.attempt:
             yield t, at
 
 
@@ -109,11 +109,14 @@ def test_day(dead):
     assert combined <= 28
     for role in ("primary", "exit"):
         starts = [at for at, job, _ in calls if job == role]
-        assert peak(starts) <= 14
+        assert peak(starts) <= 15
+        assert peak([at for at in starts if time_from(at) < time(15, 58)]) <= 14
         assert min(b - a for a, b in zip(starts, starts[1:], strict=False)) >= .02
     assert len(r.sends) == 3 and len(r.cancels) == 2
     sent = [at for at, _, op in calls if op == "submit_order"][-1]
-    assert 0 <= sent - START.replace(hour=15, minute=58).timestamp() <= 10
+    # The exit job alone closes 15 seconds after the primary would.
+    late = 16 if dead == "primary" else 10
+    assert 0 <= sent - START.replace(hour=15, minute=58).timestamp() <= late
     assert r.head.sequence < 500 and r.position == 0
 
 
@@ -168,7 +171,7 @@ def test_peak_coalesces_and_survives_a_lower_mark():
 @pytest.mark.parametrize("method", ["today_orders", "account_balance", "cash_flow", "submit_order", "cancel_order"])
 def test_throttle_is_failed_read_not_unknown(monkeypatch, method):
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     calls = []
 
     def throttle(*args, **kwargs):
@@ -183,26 +186,39 @@ def test_throttle_is_failed_read_not_unknown(monkeypatch, method):
     assert calls == [1]
 
 
-def test_peer_read_age_is_independent_of_progress():
+@pytest.mark.parametrize("age", [45, 46, 120, 121])
+def test_peer_read_age_is_independent_of_progress(age):
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     peer = r.primary.read("exit")
-    peer["broker_at"] = stamp(r.now - timedelta(seconds=45))
-    assert r.primary._peer_age(peer, r.now) == timedelta()
-    peer["broker_at"] = stamp(r.now - timedelta(seconds=46))
+    peer["broker_at"] = stamp(r.now - timedelta(seconds=age))
     r.objects[r.primary.log.root + "/exit.json"] = json.dumps(peer)
-    assert r.primary.tick()["alarm"] == "lost_supervision" and not r.sends
+    status = r.primary.tick()
+    assert status["lost_supervision"] == r.head.locked == (age > 120)
+    assert bool(r.data["attempts"]) == bool(r.sends) == (age <= 45)
+
+
+@pytest.mark.parametrize("age", [46, 120, 121])
+def test_slow_account_read_with_live_heartbeat(age):
+    r = held()
+    r.at(10, 2)
+    peer = dict(r.exit.read("primary"), broker_at=stamp(r.now - timedelta(seconds=age)))
+    r.objects[r.exit.log.root + "/primary.json"] = json.dumps(peer)
+    r.exit.tick()
+    assert r.head.locked == bool(r.working) == (age > 120)
 
 
 def test_idle_reads_and_close_history():
     r = Rig()
     jobs(r)
     r.primary.tick()
+    r.at(9, 21)
+    r.primary.tick()
     r.trace.clear()
-    r.at(9, 20, 5)
+    r.at(9, 21, 15)
     r.primary.tick()
     assert not any(m == "today_orders" for _, m in r.trace)
-    r.at(9, 20, 30)
+    r.at(9, 21, 20)
     r.primary.tick()
     idle = [m for phase, m in r.trace if phase == "before" and m not in ("write_text", "quote", "depth", "create_text")]
     assert idle == ["today_orders", "today_executions", "account_balance", "stock_positions"]
@@ -210,4 +226,4 @@ def test_idle_reads_and_close_history():
     r.primary.tick()
     r.at(16, 0)
     r.primary.tick()
-    assert r.trace.count(("before", "history_orders")) == 2
+    assert r.trace.count(("before", "history_orders")) == 1
