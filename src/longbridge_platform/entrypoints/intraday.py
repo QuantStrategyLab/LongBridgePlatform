@@ -257,6 +257,14 @@ class Job:
         return (self._fresh(peer, now) and self._allowed(permit, now)
                 and now - intent.check <= timedelta(seconds=self.s.window))
 
+    def _dispatch(self, j, broker, attempt, books, now):
+        self.dispatching = True
+        if j.attempt == "cancel":
+            return broker.cancel(j.broker_id)
+        outcome = broker.submit(j.intent)
+        attempt.update(books=books, reference=_reference(j.intent, books, now, self.s))
+        return outcome
+
     def _send(self, j, broker, data, books, b):
         intent = j.intent
         attempt = data["attempts"][tag(intent, data["attempts"])]
@@ -274,12 +282,7 @@ class Job:
         if self._stalled(j, checked) or buy and not self._buyable(intent, peer, permit, now):
             self._abandon(j)
             return
-        self.dispatching = True
-        if j.attempt == "cancel":
-            outcome = broker.cancel(j.broker_id)
-        else:
-            outcome = broker.submit(intent)
-            attempt.update(books=books, reference=_reference(intent, books, now, self.s))
+        outcome = self._dispatch(j, broker, attempt, books, now)
         attempt[j.attempt] = dict(sent=stamp(now), ack=stamp(self.clock()), outcome=outcome.status)
         if outcome.broker_id:
             attempt["id"] = outcome.broker_id

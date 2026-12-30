@@ -14,13 +14,17 @@ def _untouched(b, intent):
             and b.sellable == b.position == intent.shares)
 
 
+def _late_sale(intent, sent, now):
+    """A closing sale whose answer was lost: there is no time for the usual minute."""
+    return bool(intent.side == "sell" and now.time() >= time(15, 55)
+                and sent.get("ack") and sent.get("outcome") == "unknown")
+
+
 def _absent(j, data, b, broker):
     if j.attempt != "submit" or b.orders or b.terminal or j.broker_id:
         return False
     attempt = data["attempts"][tag(j.intent, data["attempts"])]
-    sent = attempt.get("submit", {})
-    fast = (j.intent.side == "sell" and broker.read_at.time() >= time(15, 55)
-            and sent.get("ack") and sent.get("outcome") == "unknown")
+    fast = _late_sale(j.intent, attempt.get("submit", {}), broker.read_at)
     delay = timedelta(seconds=10 if fast else 60)
     if fast and (broker.review or not _untouched(b, j.intent)):
         return False
