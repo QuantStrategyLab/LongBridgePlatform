@@ -113,6 +113,21 @@ def adapter(ctx, state=None, **kwargs):
     return b
 
 
+def test_simulated_cash_settles_by_our_own_sales():
+    ctx = Context()
+    ctx.cash = [cash(100, frozen=5, settling=117, withdraw=-17), cash(50, "HKD")]
+    b = adapter(ctx)
+    assert b.account().cash == {"USD": Cash(105, 105, 5), "HKD": Cash(50, 50, 0)}
+    for side in (sdk.OrderSide.Buy, sdk.OrderSide.Sell):
+        ctx.fill(ctx.submit_order("TEST.US", sdk.OrderType.LO, side, D(5), sdk.TimeInForceType.Day,
+                                  submitted_price=D(4), outside_rth=sdk.OutsideRTH.RTHOnly, remark=""), 3)
+    assert b.account().cash == {"USD": Cash(105, 93, 5), "HKD": Cash(50, 50, 0)}
+    ctx.orders[1].submitted_at -= timedelta(days=3)  # An older order filled today.
+    assert b.account().cash == {"USD": Cash(105, 93, 5), "HKD": Cash(50, 38, 0)}
+    ctx.now += timedelta(days=1)
+    assert b.account().cash["USD"] == Cash(105, 105, 5)
+
+
 def test_cash_channels_and_foreign_holdings():
     ctx = Context()
     ctx.cash = [cash(50, "HKD", 7, 9)]
@@ -121,6 +136,7 @@ def test_cash_channels_and_foreign_holdings():
                             Row(**(vars(own) | dict(symbol="TEST.HK"))),
                             Row(**(vars(own) | dict(symbol="ALT.US", market=sdk.Market.HK)))]]
     b = adapter(ctx)
+    b.cfg = replace(b.cfg, simulated_account=False)
     assert b.account().cash == {"HKD": Cash(57, 48, 7), "USD": Cash(0, 0, 0)}
     ctx.cash.append(cash(70, frozen=5, settling=-1, withdraw=60))
     account = b.account()
