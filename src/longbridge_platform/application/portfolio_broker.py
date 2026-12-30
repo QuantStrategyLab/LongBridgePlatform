@@ -133,10 +133,14 @@ class PortfolioBroker:
         if self._accounts % 2:
             self._wait()
         cash, positions = {}, defaultdict(lambda: Position(ZERO, ZERO))
+        unsettled = self._sales_today() if self.cfg.simulated_account else None
         for balance in self.trade.account_balance():
             for row in balance.cash_infos:
                 available, frozen = row.available_cash, row.frozen_cash
-                free = min(row.withdraw_cash, available - max(ZERO, row.settling_cash))
+                if unsettled is None:
+                    free = min(row.withdraw_cash, available - max(ZERO, row.settling_cash))
+                else:
+                    free = available - unsettled[row.currency] - unsettled[None]
                 cash[row.currency] = Cash(available + frozen, free + frozen, frozen)
         cash.setdefault(self.cfg.currency, Cash(ZERO, ZERO, ZERO))
         for channel in self.trade.stock_positions().channels:
@@ -147,6 +151,22 @@ class PortfolioBroker:
         if self._accounts == 2:
             self._evidence = len(self.trade.times) - len(self._asked)
         return Account(cash, dict(positions))
+
+    def _sales_today(self):
+        """The simulator never settles old sales. Reserve the gross value of today's, by currency.
+
+        A fill without its order carries no side or currency, so it counts against every currency.
+        """
+        orders = {row.order_id: row for row in self.trade.today_orders()}
+        fills = {}
+        for row in self.trade.today_executions():
+            require(fills.setdefault(row.trade_id, row).quantity == row.quantity, "duplicate_execution")
+        sales = defaultdict(D)
+        for row in fills.values():
+            order = orders.get(row.order_id)
+            if order is None or _name(order.side) != "Buy":
+                sales[order and order.currency] += row.quantity * row.price
+        return sales
 
     def _wait(self):
         """Reserve up to one window before refreshing the proof."""

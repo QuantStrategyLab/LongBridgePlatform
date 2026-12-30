@@ -17,6 +17,9 @@ special here.
   jobs use up to 28 of them, so give the book 8 and start it away from the
   intraday decisions at minutes 0 and 30. A call then waits for its share.
   The approval must accept account facts that are 90 seconds old.
+- The simulator keeps old sale proceeds as unsettled for ever. On the
+  simulated account settled cash is therefore the available cash less the
+  gross value of today's sales. A real account uses the broker's fields.
 - `echoes_tag` stays off until the probe has shown that the remark of an
   order comes back.
 
