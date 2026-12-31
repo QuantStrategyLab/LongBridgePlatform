@@ -20,7 +20,7 @@ def manual(r, quantity):
 
 def test_unsent_reprice_retires_before_new_dispatch():
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
 
     def reprice(phase, action):
         if (phase, action) == ("after", "create_text") and r.head.attempt:
@@ -63,10 +63,11 @@ def test_two_post_grace_lists_across_processes_no_replay():
     with pytest.raises(Crash):
         r.primary.tick()
     r.hook = None
+    restarted = r.job(False)
     r.at(12, 0, 59)
     r.exit.tick()
     r.at(12, 1, 5)
-    r.job(False).tick()
+    restarted.tick()
     r.at(12, 2, 4)
     r.exit.tick()
     assert not r.working and r.head.attempt
@@ -126,7 +127,7 @@ def test_reconciliation_spans_windows_and_never_starves_exit(at_deadline):
 @pytest.mark.parametrize("manual_first", [False, True])
 def test_terminal_cancel_and_manual_sale_converge(manual_first):
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     r.primary.tick()
     r.at(15, 57)
     r.fill(6)
@@ -164,7 +165,7 @@ def test_owner_sale_during_dispatch_quotes_reduces_order():
 @pytest.mark.parametrize("field", ["issued", "expires"])
 def test_offset_required(field):
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     permit = r.primary.read("permit")
     permit[field] = "2026-03-01" if field == "issued" else "2026-04-01T00:00:00"
     r.objects[r.primary.log.root + "/permit.json"] = json.dumps(permit)
@@ -243,7 +244,7 @@ def test_end_needs_two_fresh_breaches_a_minute_apart():
     assert not r.primary.tick()["ended"] and r.working
     r.at(10, 0, 59)
     assert not r.exit.tick()["ended"]
-    r.at(10, 1)
+    r.at(10, 1, 10)
     r.lag = 61
     assert not r.exit.tick()["ended"]
     r.lag = 0
@@ -283,7 +284,7 @@ def test_trade_fallback_needs_distinct_observations(monkeypatch):
     monkeypatch.setattr(r, "depth", lambda symbol: None)
     r.mark = Decimal("6")
     assert not r.primary.tick()["ended"]
-    r.at(10, 1)
+    r.at(10, 1, 10)
     r.lag = 60
     assert not r.exit.tick()["ended"]
     r.lag = 0
@@ -358,7 +359,7 @@ def test_manual_sale_cannot_replenish_same_session_exit_attempts():
 
 def test_stalled_creator_never_sends_after_its_right_is_old():
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     room, send = r.primary.trade.room, r.primary._send
 
     def stall(*args):

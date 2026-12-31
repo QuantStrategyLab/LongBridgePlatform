@@ -110,7 +110,12 @@ class Cloud:
 
     def proof(self, **changes):
         for role in deploy.ROLES:
+            samples = {}
+            for slot in deploy.CHECKS:
+                at = NOW.replace(hour=slot.hour, minute=slot.minute, second=10).isoformat()
+                samples[f"{slot:%H%M}+10"] = dict(at=at, polled=at, through=at, action="wait", target=None)
             row = dict(role=role, revision="shadow-" + "a" * 40, shadow=True, calendar=True, flat=True, review="",
+                       session_close="16:00:00", lost_supervision=False, samples=samples if role == "primary" else {},
                        attempt="", ready=NOW.replace(hour=9, minute=22).isoformat(),
                        at=NOW.replace(hour=16, minute=9).isoformat(), broker_at=NOW.replace(hour=16, minute=9).isoformat(),
                        receipts={f"close+{i}": NOW.replace(hour=16, minute=i).isoformat() for i in (0, 5)})
@@ -252,3 +257,26 @@ def test_saved_full_day_survives_a_holiday_but_cannot_clear_review(cloud):
     cloud.proof(calendar=False, receipts={})
     cloud.deploy("paper")
     assert cloud.objects[PERMIT][1]["revision"].startswith("paper-")
+
+
+@pytest.mark.parametrize("bad", ["missing", "late", "unconfirmed", "early", "half", "primary", "exit"])
+def test_incomplete_evidence_blocks_promotion(cloud, bad):
+    cloud.deploy()
+    cloud.proof()
+    rows = {r: cloud.objects[f"{ROOT}/shadow/sim/{r}.json"][1] for r in deploy.ROLES}
+    primary = rows["primary"]
+    sample = primary["samples"]["1130+10"]
+    if bad == "missing":
+        rows["exit"]["samples"]["1130+10"] = primary["samples"].pop("1130+10")
+    elif bad == "late":
+        sample["at"] = NOW.replace(hour=11, minute=31, second=1).isoformat()
+    elif bad == "unconfirmed":
+        sample["through"] = NOW.replace(hour=11, minute=29).isoformat()
+    elif bad == "early":
+        sample["polled"] = NOW.replace(hour=11, minute=30, second=9).isoformat()
+    elif bad == "half":
+        primary["session_close"] = "13:00:00"
+    else:
+        rows[bad]["lost_supervision"] = True
+    with pytest.raises((ValueError, KeyError)):
+        cloud.deploy("paper", "b")

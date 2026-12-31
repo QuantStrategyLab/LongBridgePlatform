@@ -34,6 +34,7 @@ def _fills_from_json(rows):
 
 def _decode(row):
     row["day"] = date.fromisoformat(row["day"])
+    row["cancel_at"] = _at(row.get("cancel_at"))
     for key in ("since", "last_check"):
         row[key] = _at(row[key])
     for key, cls in (("intent", policy.DayIntent), ("entry", policy.Order)):
@@ -252,3 +253,15 @@ def _loss(j, data, settings, now, observed):
         # Close on the first breach. Only the second observation can end the sleeve.
         return replace(j, locked=True), 0, budget
     return j, loss, budget
+
+
+def summary(j, data, b, now):
+    trades = (dict(at=t["trade_done_at"], symbol=t["symbol"], side=row["terms"][1],
+                   quantity=t["quantity"], price=t["price"])
+              for row in data["orders"].values() for t in row["trades"])
+    good = not data["review"]
+    return dict(attempt_since=stamp(j.since) if j.attempt else None,
+                position_value=b.equity - data["account"]["cash"] if good else None,
+                today=b.equity - j.baseline if good and j.day == now.date() else None,
+                adjusted_equity=b.equity - data.get("net_flow", 0) if good else None,
+                last_trade=max(trades, key=lambda t: (t["at"], t["side"]), default=None))

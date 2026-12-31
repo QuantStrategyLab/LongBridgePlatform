@@ -150,7 +150,7 @@ def test_launcher_shadow_both_roles_and_seed_once(protected, monkeypatch):
     run(monkeypatch, "primary")
     run(monkeypatch, "exit_only")
     assert [job.role for job in jobs] == ["primary", "exit"]
-    r.at(10, 0, 5)
+    r.at(10, 0, 10)
     assert jobs[0].tick()["reason"] == "buy"
     assert r.data["account"]["settled"] == 4200
     assert r.data["account"]["settlement"] == "paper_t1"

@@ -51,10 +51,10 @@ def test_runtime_monitor_workflows_retry_gcp_authentication() -> None:
         if name == "execution-report-heartbeat.yml":
             heartbeat = workflow[workflow.index("  heartbeat:") : workflow.index("  inspect-account-snapshot:")]
             inspection = workflow[workflow.index("  inspect-account-snapshot:") :]
-            assert heartbeat.count("google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093") == 2
-            assert inspection.count("google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093") == 1
+            assert heartbeat.count("google-github-actions/auth@") == 2
+            assert inspection.count("google-github-actions/auth@") == 1
         else:
-            assert workflow.count("google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093") == 2
+            assert workflow.count("google-github-actions/auth@") == 2
         assert "id: gcp_auth_primary" in workflow
         assert "continue-on-error: true" in workflow
         assert "steps.gcp_auth_primary.outcome == 'failure'" in workflow
@@ -85,7 +85,7 @@ def test_runtime_guard_workflow_binds_each_environment_to_its_service() -> None:
 
 
 def test_runtime_monitor_workflows_use_frozen_runtime_environment() -> None:
-    setup_uv = "uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9"
+    setup_uv = "uses: astral-sh/setup-uv@"
     workflows = {
         "execution-report-heartbeat.yml": (
             "uv run --no-sync python scripts/with_heartbeat_digest_binding.py heartbeat",

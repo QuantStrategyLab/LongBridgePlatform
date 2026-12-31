@@ -67,7 +67,7 @@ def test_exact_loss_boundary_and_cap_above_sleeve():
     assert not r.primary.tick()["ended"]
     r.mark = Decimal("6.50")
     assert not r.exit.tick()["ended"]
-    r.at(10, 1)
+    r.at(10, 1, 10)
     assert r.exit.tick()["ended"]
     r.fill()
     assert r.primary.tick()["stopped"]
@@ -77,7 +77,7 @@ def test_proven_same_day_credit_not_usable_and_unsettled_sale_excluded():
     r = Rig()
     r.move(-10000)
     r.move(10000)
-    r.at(10, 0)
+    r.at(10, 0, 10)
     assert r.primary.tick()["reason"] == "zero_size"
     r.next_day()
     r.buy()
@@ -85,7 +85,7 @@ def test_proven_same_day_credit_not_usable_and_unsettled_sale_excluded():
     r.fill()
     r.settled = r.cash  # Even if the broker would allow immediate reuse.
     r.primary.tick()
-    r.at(10, 30)
+    r.at(10, 30, 10)
     assert r.primary.tick()["reason"] == "zero_size"
     assert not r.working
 
@@ -93,7 +93,7 @@ def test_proven_same_day_credit_not_usable_and_unsettled_sale_excluded():
 @pytest.mark.parametrize("known", [True, False])
 def test_partial_manual_sale_reserves_net_or_gross(known):
     r = Rig()
-    r.at(10, 0)
+    r.at(10, 0, 10)
     r.order(sdk.OrderSide.Buy, 6)
     r.fill()
     sale = r.order(sdk.OrderSide.Sell, 6)
