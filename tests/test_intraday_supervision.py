@@ -418,3 +418,16 @@ def test_restarted_confirmation_cannot_buy():
     assert job.confirmed == at(10, 0) and not job.market
     r.settings = replace(r.settings, revision="other")
     assert not r.job(False).confirmed
+
+
+def test_the_two_jobs_never_start_in_the_same_instant():
+    r = Rig()
+    starts = {}
+    for job in (r.primary, r.exit):
+        r.at(15, 59, 40)
+        seen = starts[job.role] = []
+        job.tick = lambda seen=seen: seen.append(r.now.timestamp() % 5)
+        job.clock = lambda: r.now
+        job.run(pause=lambda n: advance(r, n))
+    # The first start depends on the scheduler, every later one on the clock.
+    assert set(starts["primary"][1:]) == {0} and set(starts["exit"][1:]) == {2.5}
