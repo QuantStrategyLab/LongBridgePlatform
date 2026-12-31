@@ -535,7 +535,8 @@ class Job:
                 self.tick()
             except Exception:
                 pass  # Publication failures surface as stale progress to the independent monitor.
-            pause(5 - self.clock().timestamp() % 5)
+            # The broker refuses two calls in the same instant, so the backup works between the primary's ticks.
+            pause(5 - (self.clock().timestamp() - 2.5 * self.backup) % 5)
 
 
 def _reference(intent, books, now, settings):

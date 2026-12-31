@@ -83,7 +83,7 @@ def replay(r, delay, start, end, fault=None):
                     setattr(r, job.role, job)
                     job.trade = Calls(r, **kwargs)
                     job.binding = replace(job.binding, quotes=q, feed=poll)
-                pause(5 - r.now.timestamp() % 5)
+                pause(5 - (r.now.timestamp() - 2.5 * i) % 5)
         finally:
             job.binding = replace(job.binding, feed=feed)
             waiting.put(None)
