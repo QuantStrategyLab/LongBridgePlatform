@@ -8,11 +8,8 @@ version = "0.3.0"
 description = "QuantStrategyLab platform layer for LongBridge broker."
 requires-python = ">=3.11"
 dependencies = [
-    "flask",
-    "gunicorn",
     "pandas",
     "requests",
-    "pytz",
     "pandas-market-calendars",
     "google-cloud-secret-manager",
     "google-cloud-storage",
@@ -45,9 +42,6 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-"longbridge_platform.notifications" = ["display_names.json"]
 
 [tool.pytest.ini_options]
 pythonpath = [

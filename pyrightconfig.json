@@ -1,9 +1,6 @@
 {
   "include": [
-    "src/longbridge_platform/application/account_financing.py",
-    "src/longbridge_platform/application/runtime_bootstrap_adapters.py",
-    "src/longbridge_platform/application/runtime_target_manifest.py",
-    "src/longbridge_platform/application/signal_snapshot.py"
+    "src/longbridge_platform/application/account_financing.py"
   ],
   "extraPaths": [
     "src",
