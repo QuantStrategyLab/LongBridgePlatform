@@ -32,7 +32,8 @@ class Settings:
     last_trade: int = 60
     window: int = 60
     source: str = "poll"
-    transient: tuple = ()
+    # A close that the broker ends without a full fill is sent once more for the rest.
+    transient: tuple = ("cancelled", "expired")
     permit_uri: str = ""
 
     def __post_init__(self):
@@ -542,7 +543,8 @@ class Job:
 def _reference(intent, books, now, settings):
     quote = _quotes(books, now, settings).get(intent.symbol)
     if quote:
-        return quote.ask_cents if intent.side == "buy" else quote.bid_cents
+        # The middle price, so that the cost limit sees half the spread of each side.
+        return (quote.ask_cents + quote.bid_cents) / 2
 
 
 def primary(settings, binding, store):
