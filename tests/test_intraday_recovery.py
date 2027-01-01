@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from longport import openapi as sdk
 
-from test_intraday_paper import Crash, Rig, held
+from test_intraday_paper import Crash, Rig, Row, held
 
 
 @pytest.mark.parametrize("phase", ["before", "after"])
@@ -168,3 +168,15 @@ def test_market_sale_missed_all_evening_is_booked_on_the_next_session():
     sends = len(r.sends)
     r.buy()
     assert len(r.sends) == sends + 1
+
+
+def test_cost_counts_half_the_spread(monkeypatch):
+    r = Rig()
+
+    def depth(symbol):
+        return Row(bids=[Row(price=r.mark - Decimal("0.02"), volume=30)], asks=[Row(price=r.mark, volume=50)])
+
+    monkeypatch.setattr(r, "depth", depth)
+    r.buy()
+    [[_, cost]] = r.data["costs"]
+    assert cost == pytest.approx(float(100 / (r.mark - Decimal("0.01"))))

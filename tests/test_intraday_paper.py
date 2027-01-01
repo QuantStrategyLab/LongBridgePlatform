@@ -41,7 +41,7 @@ def boundary(method):
 class Rig:
     def __init__(self, **kwargs):
         self.settings = Settings("memory", "test", "binding", "v1", 10000, 5000, 0,
-                                 shadow=False, transient=("cancelled", "expired"), **kwargs)
+                                 shadow=False, **kwargs)
         self.now = START
         self.orders, self.fills, self.flows, self.objects = {}, [], [], {}
         self.trace, self.sends, self.cancels = [], [], []
