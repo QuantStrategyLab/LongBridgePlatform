@@ -24,9 +24,8 @@ QuantResearch supplies research and shadow records. Each broker
 has its own adapter. The [intraday jobs](docs/intraday-jobs.md) support shadow
 and paper. The [portfolio job](docs/portfolio-job.md) runs in shadow.
 
-Older LongBridge services still report balances and positions daily.
-Their strategy schedules are paused. Keep their deployment, settings sync,
-account reads and digest feeds available, including HK reporting.
+A read-only job reports the balances and positions of each account daily,
+including Hong Kong accounts.
 
 ## Quick start
 
@@ -39,22 +38,11 @@ uv run --no-sync ruff check --exclude external .
 uv run --no-sync python -m pytest -q tests
 ```
 
-## Configuration and local run
+## Configuration
 
-For a local health check, use a clean shell without broker credentials,
-notification settings or cloud access. The example selects a supported
-profile to load the HTTP service. It does not start a scheduler.
-
-```bash
-export RUNTIME_TARGET_JSON='{"platform_id":"longbridge","strategy_profile":"soxl_soxx_trend_income","execution_mode":"paper","dry_run_only":true,"account_scope":"PAPER"}'
-export ACCOUNT_REGION=PAPER LONGBRIDGE_DRY_RUN_ONLY=true
-uv run --no-sync gunicorn --bind 127.0.0.1:8080 --workers 1 --threads 1 longbridge_platform.main:app
-```
-
-In another terminal, run `curl --fail http://127.0.0.1:8080/healthz`.
-This checks imports. It cannot establish broker connectivity or permission
-to trade. Stop the server with Ctrl+C. Even `/dry-run` can read the broker
-and write reports. Keep operational routes private.
+Each job reads its settings from one JSON environment variable. The guides
+list the fields. Running a job can contact the broker or write private data.
+Use the offline tests for local checks.
 
 ## Security and operating limits
 
@@ -68,8 +56,8 @@ and write reports. Keep operational routes private.
 
 ## Repository layout
 
-The [runtime package](src/longbridge_platform/) contains the HTTP and job
-entry points. [Scripts](scripts/) support reporting and deployment.
+The [runtime package](src/longbridge_platform/) contains the broker adapters
+and the intraday job. [Scripts](scripts/) start, deploy and check the jobs.
 See the [operator guides](docs/README.md) for controls and data flows.
 
 ## Contributing

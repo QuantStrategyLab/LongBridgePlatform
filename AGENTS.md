@@ -5,7 +5,7 @@ Rules for AI assistants and maintainers in `LongBridgePlatform`. Reusable PR gov
 ## What this repository is
 
 LongBridge execution runtime for US equities: broker connectivity,
-regional dry-run and live controls, reconciliation and notifications. It is an
+portfolio, intraday and account report jobs, and reconciliation. It is an
 execution layer; strategy research stays in the strategy repositories.
 
 ## Stack
@@ -15,9 +15,9 @@ Run. Pins QuantPlatformKit, QuantStrategies and QuantResearch.
 
 ## Layout
 
-- `src/longbridge_platform/` — installable runtime package (`application/`, `entrypoints/`, `notifications/`, `main.py`, and strategy/runtime policy modules).
-- `scripts/`, `config/` — operator and deployment tooling.
-- `docs/` — runtime, token-refresh, isolation and notification contracts.
+- `src/longbridge_platform/` — installable runtime package (`application/` broker adapters and `entrypoints/` jobs).
+- `scripts/` — job entry points and deployment tooling.
+- `docs/` — portfolio, intraday and token-refresh guides.
 - `tests/` — offline regression and workflow contract tests.
 
 ## Local checks
@@ -32,8 +32,7 @@ uv run --no-sync ruff check --exclude external .
 uv run --no-sync python -m pytest -q tests
 ```
 
-CI also checks the locked shared refs, the QPK pin and the bounded deployment
-workflow contract.
+CI also checks the locked shared refs and the QPK pin.
 
 Organization documentation rules run in CI via `QuantStrategyLab/.github/.github/workflows/docs-acceptance.yml` (`Documentation check`), or offline with a sibling `QuantStrategyLab/.github` checkout (`git clone https://github.com/QuantStrategyLab/.github ../.github && python3 ../.github/scripts/check_style.py --root . --phase 2`).
 

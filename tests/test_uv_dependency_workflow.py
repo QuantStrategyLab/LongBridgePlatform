@@ -11,10 +11,9 @@ def test_pyproject_declares_runtime_and_test_dependencies() -> None:
     assert "test = [" in pyproject
 
 
-def test_ci_docker_and_env_sync_use_uv_lock() -> None:
+def test_ci_and_docker_use_uv_lock() -> None:
     ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
-    env_sync = Path(".github/workflows/sync-cloud-run-env.yml").read_text(encoding="utf-8")
     lockfile = Path("uv.lock").read_text(encoding="utf-8")
 
     assert lockfile.startswith("version = ")
@@ -24,22 +23,9 @@ def test_ci_docker_and_env_sync_use_uv_lock() -> None:
     assert "uv run --no-sync ruff check --exclude external ." in ci
     assert "uv run --no-sync python external/QuantPlatformKit/scripts/check_qpk_pin_consistency.py" in ci
     assert "uv run --no-sync python -m build" in ci
-    assert "uv sync --frozen --no-dev" in env_sync
-    assert "uv run --no-sync python scripts/build_cloud_run_env_sync_plan.py --json" in env_sync
     assert "COPY . ." in dockerfile
     assert dockerfile.index("COPY . .") < dockerfile.index("uv sync --frozen --no-dev")
     assert "uv sync --frozen --no-dev" in dockerfile
-    assert "longbridge_platform.main:app" in dockerfile
     assert "python -m pip install -r requirements.txt" not in dockerfile
     assert "--no-install-project" not in ci
-    assert "--no-install-project" not in env_sync
     assert "--no-install-project" not in dockerfile
-
-
-def test_cloud_run_and_gunicorn_timeouts_leave_response_margin() -> None:
-    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
-    env_sync = Path(".github/workflows/sync-cloud-run-env.yml").read_text(encoding="utf-8")
-
-    assert '"--timeout", "570"' in dockerfile
-    assert "--timeout=600s" in env_sync
-    assert "--timeout=300s" not in env_sync
