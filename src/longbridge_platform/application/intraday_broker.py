@@ -65,12 +65,14 @@ def _detail(order, trades, fee=None):
     side = _name(order.side).lower()
     require(side in ("buy", "sell") and order.currency == "USD", "order_side")
     quantity = whole(order.quantity)
-    price = cents(order.price) if order.price else None
-    terms = [order.symbol, side, quantity, _name(order.order_type), price,
+    kind = _name(order.order_type)
+    # A market order has no limit: the broker reports its execution price there, with fractions of a cent.
+    price = cents(order.price) if order.price and kind != "MO" else None
+    terms = [order.symbol, side, quantity, kind, price,
              _name(order.time_in_force), _name(order.outside_rth)]
     charge = getattr(order, "charge_detail", None)
     if charge and charge.currency == "USD" and charge.total_amount is not None:
-        fee = cents(charge.total_amount)
+        fee = round(Decimal(str(charge.total_amount)) * 100)
     cumulative = whole(order.executed_quantity)
     require(0 <= cumulative <= quantity and quantity > 0, "order_quantity")
     require(state != "FILLED" or quantity == cumulative, "order_quantity")

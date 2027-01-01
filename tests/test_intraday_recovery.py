@@ -138,3 +138,33 @@ def test_sale_released_on_next_session_despite_stale_broker(sale, session):
     r.settled = 0
     assert r.primary.tick()["flat"]
     assert r.data["account"]["settled"] == r.cash
+
+
+def sold_at_a_fraction():
+    """A filled market sale whose price and charge the broker reports with fractions of a cent."""
+    r = Rig()
+    r.buy()
+    r.at(15, 58)
+    assert r.primary.tick()["state"] == "closing"
+    sale, = r.working
+    r.fill()
+    sale.price = Decimal("41.385")
+    sale.charge_detail.total_amount = Decimal("0.0012")
+    return r
+
+
+def test_market_sale_with_a_fractional_price_is_booked():
+    r = sold_at_a_fraction()
+    r.at(16, 0)
+    status = r.exit.tick()
+    assert status["flat"] and not status["review"]
+
+
+def test_market_sale_missed_all_evening_is_booked_on_the_next_session():
+    r = sold_at_a_fraction()
+    r.next_day()
+    status = r.primary.tick()
+    assert status["flat"] and not status["review"] and not status["alarm"]
+    sends = len(r.sends)
+    r.buy()
+    assert len(r.sends) == sends + 1
