@@ -29,8 +29,7 @@ def image(env, sha):
     repo = f'{host}/{env["GCP_PROJECT_ID"]}/{env["GCP_ARTIFACT_REGISTRY_REPOSITORY"]}/longbridgeplatform/{env["CLOUD_RUN_SERVICE"]}'
     tag = f'{repo}:{sha}-{env["GITHUB_RUN_ID"]}'
     command("gcloud", "auth", "configure-docker", host, "--quiet")
-    command("docker", "build", "--pull", "--build-arg", "V7_PAPER_SOURCE_COMMIT=" + sha,
-            "-t", tag, "-", data=command("git", "archive", sha))
+    command("docker", "build", "--pull", "-t", tag, "-", data=command("git", "archive", sha))
     command("docker", "push", tag)
     digest = command("gcloud", "artifacts", "docker", "images", "describe", tag,
                      "--format=value(image_summary.digest)").decode().strip()
