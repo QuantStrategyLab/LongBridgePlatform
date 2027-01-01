@@ -4,16 +4,5 @@
 # Required CI and investment/runtime authorization remain independently enforced.
 
 # Risk-sensitive changes require the repository owner.
-/.env.example @Pigbibi
 /.github/CODEOWNERS @Pigbibi
 /.github/workflows/ @Pigbibi
-/src/longbridge_platform/application/account_new_risk_gate_support.py @Pigbibi
-/src/longbridge_platform/application/durable_execution_commands.py @Pigbibi
-/src/longbridge_platform/application/execution_receipt_adapter.py @Pigbibi
-/src/longbridge_platform/application/execution_service.py @Pigbibi
-/src/longbridge_platform/application/execution_state.py @Pigbibi
-/src/longbridge_platform/application/longbridge_execution.py @Pigbibi
-/src/longbridge_platform/application/paper_execution_command_consumer.py @Pigbibi
-/src/longbridge_platform/application/paper_strategy_risk_state.py @Pigbibi
-/src/longbridge_platform/runtime_execution_policy.py @Pigbibi
-/scripts/execution_report_heartbeat.py @Pigbibi
