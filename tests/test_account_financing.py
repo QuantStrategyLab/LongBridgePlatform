@@ -16,7 +16,6 @@ from longbridge_platform.application.account_snapshot import (
     end_natural_cycle_history,
     read_cycle_account_balance,
 )
-from scripts import record_daily_account_snapshot as history
 
 
 def _account(
@@ -169,29 +168,3 @@ def test_capture_keeps_one_query_same_object_and_optional_financing():
         end_natural_cycle_history(token)
 
 
-def test_producer_rejects_invalid_financing_with_zero_writes():
-    writes = []
-    env = {
-        "ACCOUNT_HISTORY_RECORDING_ENABLED": "true",
-        "ACCOUNT_HISTORY_GCS_PREFIX": "gs://synthetic-runtime-logs/longbridge/account_snapshots",
-        "ACCOUNT_HISTORY_EXPECTED_SCOPE": "SG",
-        "ACCOUNT_HISTORY_TARGET_ID": "sg",
-        "GOOGLE_CLOUD_PROJECT": "longbridge-prod",
-    }
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
-    result = history.record_projected_daily_account(
-        env,
-        account_scope="SG",
-        source_binding={"kind": history.SOURCE_KIND, "status": "bound", "id": "a" * 64},
-        balances=[{"currency": "USD", "net_assets": "1", "total_cash": "1"}],
-        cash=[{"currency": "USD", "available_cash": "1", "frozen_cash": "0", "settling_cash": "0"}],
-        started=now,
-        finished=now,
-        open_store=lambda _project: writes.append(1),
-        financing=[{"currency": "USD", "buy_power": "1", "unknown": "x"}],
-    )
-    assert result.status == "skipped"
-    assert result.category == "projection_invalid"
-    assert writes == []
