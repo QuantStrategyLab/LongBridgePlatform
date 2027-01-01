@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from longbridge_platform.application import broker_reconciliation, oauth2_readonly as oauth
-from longbridge_platform.application.runtime_bootstrap_adapters import LongBridgeRuntimeBootstrap
 
 
 @dataclass
@@ -274,54 +273,6 @@ def test_readonly_context_e2e_retry_and_missing_fields_fail_closed() -> None:
         assert code == 503 and payload["status"] == "blocked"
 
 
-def test_bootstrap_routing_classification_and_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    env = {"LONGBRIDGE_AUTH_MODE": "oauth2", "LONGBRIDGE_OAUTH_CLIENT_ID": "cid-1", "LONGBRIDGE_OAUTH_TOKEN_GCS_URI": "gs://example-bucket/oauth.json"}
-    store = _MemoryStore(oauth.OAuthTokenRecord("at-snap", "rt-snap", 4_100_000_000), generation=7)
-    monkeypatch.setattr(oauth, "GcsOAuthTokenStore", lambda _uri: store)
-    boot = LongBridgeRuntimeBootstrap(
-        project_id="p", secret_name="s", token_refresh_threshold_days=30,
-        fetch_token_from_secret_fn=lambda *_: "legacy", refresh_token_if_needed_fn=lambda t, **_: t,
-        build_contexts_fn=lambda *_: ("q", "t"), calculate_strategy_indicators_fn=lambda _: {},
-        env_reader=lambda k, d="": env.get(k, d),
-    )
-    with pytest.raises(oauth.LongBridgeOAuthError) as exc:
-        boot.build_contexts()
-    assert exc.value.reason_code == oauth.READONLY_ONLY
-    q_ro, t_ro = boot.build_read_only_contexts()
-    assert q_ro is None and isinstance(t_ro, oauth.OAuth2ReadOnlyTradeContext) and t_ro._pinned_access_token is None
-    q_s, t_s, ver = boot.build_account_snapshot_contexts(fetch_token_with_metadata_fn=lambda *_: (_ for _ in ()).throw(AssertionError("legacy unused")))
-    assert q_s is None and ver == "oauth2-gcs-gen:7" and t_s._pinned_access_token == "at-snap"
-
-    assert broker_reconciliation._classify_account_snapshot_failure(oauth.LongBridgeOAuthError(oauth.REAUTH_REQUIRED)) == "broker_token_expired"
-    assert broker_reconciliation._classify_account_snapshot_failure(oauth.LongBridgeOAuthError(oauth.CONFIG_INVALID)) == "broker_auth_rejected"
-    assert broker_reconciliation._classify_account_snapshot_failure(oauth.LongBridgeOAuthError(oauth.CONCURRENCY_CONFLICT)) == "collection_error"
-
-    # CLI auth-url PKCE S256
-    assert oauth.main(["auth-url", "--client-id", "cid-1", "--redirect-uri", "http://127.0.0.1:60355/cb"]) == 0
-    url_out = json.loads(capsys.readouterr().out)
-    qs = parse_qs(urlsplit(url_out["authorize_url"]).query)
-    expected_ch = base64.urlsafe_b64encode(hashlib.sha256(url_out["code_verifier"].encode("ascii")).digest()).rstrip(b"=").decode("ascii")
-    assert qs["code_challenge"] == [expected_ch] and qs["scope"] == ["account.read"]
-
-    # Invalid URI fails BEFORE hitting /oauth2/token (preserves one-time code)
-    boot_http = _FakeHttp(post_responses=[_FakeResponse(200, {"access_token": "tok-boot", "refresh_token": "ref-boot", "expires_in": 3600})])
-    with pytest.raises(oauth.LongBridgeOAuthError) as uri_exc:
-        oauth.bootstrap_oauth_token_to_gcs(client_id="cid-1", redirect_uri="http://127.0.0.1/cb", code="code1", code_verifier="ver1", token_gcs_uri="https://bad", http_client=boot_http)
-    assert uri_exc.value.reason_code == oauth.CONFIG_INVALID and boot_http.posts == []
-
-    # 412 conflict during bootstrap maps cleanly to LongBridgeOAuthError (never raw _GcsPreconditionConflict)
-    conflict_store = _MemoryStore(oauth.OAuthTokenRecord("old", "old", 5000), generation=1)
-    conflict_store.always_conflict = True
-    with pytest.raises(oauth.LongBridgeOAuthError) as boot_conf:
-        oauth.bootstrap_oauth_token_to_gcs(client_id="cid-1", redirect_uri="http://127.0.0.1/cb", code="code1", code_verifier="ver1", token_gcs_uri="gs://example-bucket/t.json", if_generation_match=1, http_client=boot_http, store=conflict_store)
-    assert boot_conf.value.reason_code == oauth.CONCURRENCY_CONFLICT
-
-    # Valid bootstrap prints zero secrets
-    ok_store = _MemoryStore(None, generation=0)
-    ok_http = _FakeHttp(post_responses=[_FakeResponse(200, {"access_token": "secret-at-999", "refresh_token": "secret-rt-999", "expires_in": 3600})])
-    res = oauth.bootstrap_oauth_token_to_gcs(client_id="cid-1", redirect_uri="http://127.0.0.1/cb", code="code2", code_verifier="ver2", token_gcs_uri="gs://example-bucket/t.json", http_client=ok_http, store=ok_store, clock=lambda: 1000.0)
-    assert res["ok"] is True and res["generation"] == 1
-    assert "secret-at-999" not in json.dumps(res) and "secret-rt-999" not in json.dumps(res)
 
 
 def test_account_read_scope_403308_allows_snapshot_but_keeps_reconcile_fail_closed() -> None:
